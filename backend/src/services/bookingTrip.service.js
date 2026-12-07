@@ -58,6 +58,7 @@ import {
   debitWalletService,
 } from './wallet.service.js';
 import { calculateFinalTripFare } from './pricing.service.js';
+import { buildDriverFareSnapshot } from './booking.service.js';
 import { WALLET_TXN_SOURCE } from '../models/walletTransaction.model.js';
 
 /**
@@ -177,7 +178,13 @@ function buildUpdatePayload(booking, audience = 'room') {
     paymentStatus: booking.paymentStatus,
     paymentMode: booking.paymentMode,
     paymentMethod: booking.paymentMethod || null,
-    fareSnapshot: booking.fareSnapshot || null,
+    // Drivers get their own earning view, not the customer's fare: the
+    // driver app reads `fareSnapshot.driverEarning` and would show ₹0
+    // (and see the commission) if handed the raw snapshot.
+    fareSnapshot:
+      audience === 'driver'
+        ? buildDriverFareSnapshot(booking)
+        : booking.fareSnapshot || null,
     invoiceNumber: booking.invoiceNumber || null,
     driverId: driverIdValue,
     timeline: booking.timeline ? booking.timeline.toObject?.() || booking.timeline : null,
@@ -852,7 +859,11 @@ async function endTripAndRequestPayment(booking, { actualKm = 0, endedBy }) {
   emitToUser(booking.userId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   emitToBooking(booking._id, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   if (booking.driverId) {
-    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
+    const { paymentMode: _pm, ...driverPayload } = userPayload;
+    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, {
+      ...driverPayload,
+      fareSnapshot: buildDriverFareSnapshot(booking),
+    });
   }
   emitToAdmins(S2C_EVENTS.BOOKING_UPDATED, userPayload);
 

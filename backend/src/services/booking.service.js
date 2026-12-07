@@ -33,6 +33,8 @@ import {
 import {
   releaseBookingBufferHold,
   clearPendingExtensionsOnTerminate,
+  effectiveTotalForBooking,
+  amountDueForBooking,
 } from './bookingExtension.service.js';
 import {
   debitWalletService,
@@ -232,6 +234,32 @@ export function driverEarningFromFareSnapshot(fareSnapshot) {
 }
 
 /**
+ * Driver-safe view of a booking's fare: only what the driver earns, never
+ * the customer's gross total or the platform's cut. Shared by the REST
+ * sanitizer and by every socket payload sent to a driver, so the driver
+ * app always receives one shape. Returns null when there is no fare yet.
+ */
+export function buildDriverFareSnapshot(booking) {
+  const fareSnapshot = booking?.fareSnapshot?.toObject?.() || booking?.fareSnapshot;
+  if (!fareSnapshot) return null;
+  const baseEarning = driverEarningFromFareSnapshot(fareSnapshot);
+  const waitingCharge = Number(booking.waiting?.chargeRupees) || 0;
+  return {
+    pricingId: fareSnapshot.pricingId || null,
+    driverEarning: round2(baseEarning + waitingCharge),
+    driverFareEarning: round2(baseEarning),
+    driverWaitingEarning: round2(waitingCharge),
+    offlineTip: Number(booking.offlineTip) || 0,
+    // What the customer pays in total (fare + extensions + waiting) and
+    // what is still unpaid. The driver needs these on the settlement
+    // sheet to collect cash; the breakdown and commission stay hidden.
+    customerTotal: effectiveTotalForBooking(booking),
+    customerDue: amountDueForBooking(booking),
+    currency: 'INR',
+  };
+}
+
+/**
  * Strip fields the driver is not allowed to see and rewrite the fare
  * block so the driver only ever sees their own earning — never the
  * customer's gross total or the commission cut. The mutation is on a
@@ -242,7 +270,9 @@ export function driverEarningFromFareSnapshot(fareSnapshot) {
  */
 export function sanitizeBookingForDriver(booking) {
   if (!booking) return booking;
-  const obj = booking;
+  // A live Mongoose doc would cast the driver-safe fare back to the
+  // customer fare schema (dropping `driverEarning`), so work on a POJO.
+  const obj = typeof booking.toObject === 'function' ? booking.toObject() : booking;
   if (obj.rideStartOtp) {
     obj.otpRequired = !obj.rideStartOtp.verifiedAt;
     obj.rideStartOtp = {
@@ -257,6 +287,8 @@ export function sanitizeBookingForDriver(booking) {
   if (obj.paymentMethod === 'cash') {
     obj.cashDueRupees = Number(obj.fareSnapshot?.total || 0);
   }
+  // Built before `payment` is deleted below: `customerDue` reads the ledger.
+  const driverFareSnapshot = obj.fareSnapshot ? buildDriverFareSnapshot(obj) : null;
   if ('paymentMode' in obj) delete obj.paymentMode;
   if ('paymentStatus' in obj) delete obj.paymentStatus;
   if ('payment' in obj) delete obj.payment;
@@ -269,17 +301,7 @@ export function sanitizeBookingForDriver(booking) {
   // the per-trip line on the driver's earnings/recent-payouts feed
   // disagree with what actually landed in their wallet.
   if (obj.fareSnapshot) {
-    const baseEarning = driverEarningFromFareSnapshot(obj.fareSnapshot);
-    const waitingCharge = Number(obj.waiting?.chargeRupees) || 0;
-    const driverEarning = round2(baseEarning + waitingCharge);
-    obj.fareSnapshot = {
-      pricingId: obj.fareSnapshot.pricingId || null,
-      driverEarning,
-      driverFareEarning: round2(baseEarning),
-      driverWaitingEarning: round2(waitingCharge),
-      offlineTip: Number(obj.offlineTip) || 0,
-      currency: 'INR',
-    };
+    obj.fareSnapshot = driverFareSnapshot;
   }
 
   // Strip customer-pricing fields off each extension subdoc and surface

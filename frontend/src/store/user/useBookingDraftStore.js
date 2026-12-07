@@ -231,7 +231,9 @@ const useBookingDraftStore = create(
           // validateCreateInput in booking.service.js).
           const pickupAt = s.outstation.pickupAt || s.outstation.startDate;
           const expectedReturnAt =
-            s.outstation.expectedReturnAt || s.outstation.endDate;
+            s.outstation.expectedReturnAt ||
+            s.outstation.endDate ||
+            (s.outstation.tripType === 'one_way' ? pickupAt : null);
           payload.outstation = {
             tripType: s.outstation.tripType,
             destinationAddress: s.outstation.destinationAddress,

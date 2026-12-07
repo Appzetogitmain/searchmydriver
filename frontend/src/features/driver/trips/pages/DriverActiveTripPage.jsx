@@ -652,6 +652,14 @@ const DriverActiveTripPage = () => {
   // not what the customer pays.
   const driverEarning = booking.fareSnapshot?.driverEarning || 0;
   const offlineTip = booking.fareSnapshot?.offlineTip || 0;
+  // What the customer pays / still owes, for the settlement sheet.
+  const settlementTotal = Number(booking.fareSnapshot?.customerTotal) || 0;
+  const settlementDue = Number(booking.fareSnapshot?.customerDue) || 0;
+  // `paymentStatus` is stripped from the driver's REST view, so after a
+  // reload only the socket patch would set it. Nothing left to collect
+  // means the customer has paid.
+  const isSettled =
+    booking.paymentStatus === 'paid' || (settlementTotal > 0 && settlementDue <= 0);
   // The only thing that "blocks" the driver's En-Route CTA today is the
   // AWAITING_PAYMENT status. Treating it as a neutral "customer is getting
   // ready" hint keeps the payment-mode private (per spec).
@@ -1222,40 +1230,34 @@ const DriverActiveTripPage = () => {
 
             {/* Modal Body */}
             <div className="p-6 space-y-5 overflow-y-auto">
-              {/* Fare Summary Box */}
+              {/* Fare Summary Box — only what the customer owes. The
+                  fare breakdown and platform commission stay server-side;
+                  the driver-safe snapshot doesn't carry them. */}
               <div className="bg-gray-50 border border-gray-100 rounded-2xl p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
-                  <span>Base Fare</span>
-                  <span className="text-gray-700">₹{(booking?.fareSnapshot?.baseFare || 0).toLocaleString('en-IN')}</span>
-                </div>
-                {booking?.fareSnapshot?.extras > 0 && (
-                  <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
-                    <span>Extra Time / Distance</span>
-                    <span className="text-gray-700">₹{(booking?.fareSnapshot?.extras || 0).toLocaleString('en-IN')}</span>
-                  </div>
+                {settlementTotal > settlementDue && (
+                  <>
+                    <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
+                      <span>Total Trip Fare</span>
+                      <span className="text-gray-700">₹{settlementTotal.toLocaleString('en-IN')}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-emerald-600 font-medium">
+                      <span>Already Paid</span>
+                      <span>-₹{(settlementTotal - settlementDue).toLocaleString('en-IN')}</span>
+                    </div>
+                  </>
                 )}
-                {((booking?.fareSnapshot?.serviceCharge || 0) + (booking?.fareSnapshot?.gst || 0) > 0) && (
-                  <div className="flex items-center justify-between text-xs text-gray-500 font-medium">
-                    <span>Taxes & Service Fees</span>
-                    <span className="text-gray-700">₹{((booking?.fareSnapshot?.serviceCharge || 0) + (booking?.fareSnapshot?.gst || 0)).toLocaleString('en-IN')}</span>
-                  </div>
-                )}
-                {booking?.fareSnapshot?.discount > 0 && (
-                  <div className="flex items-center justify-between text-xs text-emerald-600 font-medium">
-                    <span>Discount Applied</span>
-                    <span>-₹{(booking?.fareSnapshot?.discount || 0).toLocaleString('en-IN')}</span>
-                  </div>
-                )}
-                <div className="pt-2 border-t border-gray-200 flex items-center justify-between">
-                  <span className="text-sm font-bold text-gray-900">Total Trip Fare</span>
+                <div className={`flex items-center justify-between ${settlementTotal > settlementDue ? 'pt-2 border-t border-gray-200' : ''}`}>
+                  <span className="text-sm font-bold text-gray-900">
+                    {settlementTotal > settlementDue ? 'Amount Due' : 'Total Trip Fare'}
+                  </span>
                   <span className="text-2xl font-black text-gray-900 font-mono">
-                    ₹{(booking?.fareSnapshot?.total || 0).toLocaleString('en-IN')}
+                    ₹{settlementDue.toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>
 
               {/* Payment Status Live Card */}
-              {booking?.paymentStatus === 'paid' ? (
+              {isSettled ? (
                 <div className="bg-emerald-50 border-2 border-emerald-500 rounded-2xl p-4 flex items-start gap-3">
                   <div className="w-10 h-10 rounded-full bg-emerald-500 flex items-center justify-center shrink-0 shadow-md">
                     <CheckCircle2 className="w-6 h-6 text-white" />
@@ -1268,7 +1270,7 @@ const DriverActiveTripPage = () => {
                       </span>
                     </div>
                     <p className="text-xs text-emerald-700 mt-0.5">
-                      ₹{(booking?.fareSnapshot?.total || 0).toLocaleString('en-IN')} has been settled successfully. You can now complete the trip.
+                      ₹{settlementTotal.toLocaleString('en-IN')} has been settled successfully. You can now complete the trip.
                     </p>
                   </div>
                 </div>
@@ -1291,7 +1293,7 @@ const DriverActiveTripPage = () => {
 
               {/* Actions */}
               <div className="space-y-3 pt-2">
-                {booking?.paymentStatus === 'paid' ? (
+                {isSettled ? (
                   <Button
                     type="button"
                     variant="primary"
@@ -1338,7 +1340,7 @@ const DriverActiveTripPage = () => {
                       className="w-full py-3.5 text-sm font-bold text-amber-900 border-2 border-amber-300 bg-amber-50 hover:bg-amber-100 rounded-2xl flex items-center justify-center gap-2"
                     >
                       <Banknote className="w-4 h-4 text-amber-700" />
-                      Collect Cash (₹{(booking?.fareSnapshot?.total || 0).toLocaleString('en-IN')})
+                      Collect Cash (₹{settlementDue.toLocaleString('en-IN')})
                     </Button>
                     <p className="text-center text-[11px] text-gray-400">
                       Tap above if the customer paid you in cash.
@@ -1368,7 +1370,7 @@ const DriverActiveTripPage = () => {
           }
         }}
         title="Confirm Cash Collection"
-        description={`Did you receive ₹${(booking?.fareSnapshot?.total || 0).toLocaleString('en-IN')} in cash from the customer?`}
+        description={`Did you receive ₹${settlementDue.toLocaleString('en-IN')} in cash from the customer?`}
         confirmLabel="Yes, Cash Collected"
         cancelLabel="Wait for Online Payment"
         variant="warning"

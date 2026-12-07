@@ -214,6 +214,13 @@ const ConfirmAndPayPage = () => {
     [servicePricing?.scheduledDispatch],
   );
   const isOutstation = draft.serviceType === SERVICE_TYPES.OUTSTATION;
+  // Round-trips need both stamps; one-way only needs pickup (its return
+  // is pinned to pickup when the payload is built).
+  const outstationScheduleMissing =
+    isOutstation &&
+    (!(draft.outstation?.pickupAt || draft.outstation?.startDate) ||
+      (draft.outstation?.tripType !== 'one_way' &&
+        !(draft.outstation?.expectedReturnAt || draft.outstation?.endDate)));
   const minLeadHours = isOutstation
     ? 0
     : Math.max(0, Number(dispatchConfig.MIN_SCHEDULED_LEAD_HOURS) || 0);
@@ -314,7 +321,11 @@ const ConfirmAndPayPage = () => {
   // refresh `days` / `nights` so the trip summary chip updates without
   // waiting on the next estimate round-trip.
   const handleOutstationPickupSave = useCallback(
-    ({ pickupAt, expectedReturnAt }) => {
+    ({ pickupAt, expectedReturnAt: pickedReturnAt }) => {
+      // One-way has no return leg; the backend expects the return
+      // stamp to equal pickup (same rule as the variants page).
+      const expectedReturnAt =
+        draft.outstation?.tripType === 'one_way' ? pickupAt : pickedReturnAt;
       const { days, nights } = computeOutstationDuration(
         pickupAt,
         expectedReturnAt,
@@ -329,7 +340,7 @@ const ConfirmAndPayPage = () => {
       });
       setOutstationPickupEditOpen(false);
     },
-    [setOutstation],
+    [setOutstation, draft.outstation?.tripType],
   );
 
   // Allowance preview for the FoodStayCard subtitle. We pass the
@@ -450,12 +461,20 @@ const ConfirmAndPayPage = () => {
       toast.error('Cash payment is not available for Monthly bookings. Please pay via Wallet or Online.');
       return;
     }
+    if (isOutstation && outstationScheduleMissing) {
+      // The draft can lose its dates (e.g. "Switch to Outstation" or a
+      // browser Back into this page). Ask for them here instead of
+      // letting the create call bounce with a 400.
+      toast.error('Please choose your pickup and return time', { id: 'outstation-schedule-missing' });
+      setOutstationPickupEditOpen(true);
+      return;
+    }
     if (isOutstation) {
       setTollAckOpen(true);
       return;
     }
     submitBooking();
-  }, [submitting, total, isInCityOutstationBlocked, isOutOfCityHourlyBlocked, pickupCityName, foodGateUnmet, isMonthly, paymentMethod, isOutstation, submitBooking]);
+  }, [submitting, total, isInCityOutstationBlocked, isOutOfCityHourlyBlocked, pickupCityName, foodGateUnmet, isMonthly, paymentMethod, isOutstation, outstationScheduleMissing, submitBooking]);
 
   // Outstation toll/parking ack flow → user accepted, run the create.
   const handleTollAcknowledged = useCallback(() => {
@@ -558,8 +577,9 @@ const ConfirmAndPayPage = () => {
               <button
                 type="button"
                 onClick={() => {
-                  useBookingDraftStore.getState().setServiceType(SERVICE_TYPES.OUTSTATION);
-                  navigate('/user/book/outstation/variants');
+                  // The type page sets the pickup time and trip type; the
+                  // variants page can't continue without them.
+                  navigate('/user/book/outstation/type');
                 }}
                 className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-sm transition"
               >
