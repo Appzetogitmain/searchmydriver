@@ -127,6 +127,7 @@ const HourlyPreview = ({ form }) => {
 // are not added to the fare here.
 const OutstationPreview = ({ form }) => {
   const [days, setDays] = useState(3);
+  const [estimatedKm, setEstimatedKm] = useState(250);
   const [customerArrangesAll, setCustomerArrangesAll] = useState(false);
 
   const breakdown = useMemo(
@@ -134,12 +135,13 @@ const OutstationPreview = ({ form }) => {
       calculateOutstationFare({
         pricing: form,
         days: Number(days),
+        estimatedKm: Number(estimatedKm),
         // The customer's UI surfaces a single all-or-nothing toggle —
         // we mirror that here by flipping both flags together.
         foodProvided: customerArrangesAll,
         stayProvided: customerArrangesAll,
       }),
-    [form, days, customerArrangesAll],
+    [form, days, estimatedKm, customerArrangesAll],
   );
 
   if (!breakdown || !(form.outstation?.dailyRate > 0)) {
@@ -160,8 +162,9 @@ const OutstationPreview = ({ form }) => {
         <p className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide">
           Outstation simulation
         </p>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-2 items-end">
           <SimInput label="Days" value={days} onChange={setDays} min={1} />
+          <SimInput label="Est. km" value={estimatedKm} onChange={setEstimatedKm} min={0} />
           <FlagToggle
             label={customerArrangesAll ? 'Customer arranges all' : 'We arrange'}
             active={customerArrangesAll}
@@ -179,6 +182,13 @@ const OutstationPreview = ({ form }) => {
           label={`Daily rate × ${breakdown.days}`}
           value={formatCurrency(breakdown.dailyRateTotal)}
         />
+        {breakdown.distanceCharge > 0 && (
+          <Row
+            label={`Distance (${breakdown.estimatedKm} km × ₹${breakdown.perKmRate}/km)`}
+            value={formatCurrency(breakdown.distanceCharge)}
+            sub
+          />
+        )}
         {foodPerDay > 0 && breakdown.foodAllowanceTotal > 0 && (
           <Row
             label={`Food allowance × ${breakdown.days}`}

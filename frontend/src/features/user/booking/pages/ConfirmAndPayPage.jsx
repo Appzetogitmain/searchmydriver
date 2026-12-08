@@ -35,7 +35,10 @@ import {
   mergeScheduledDispatchConfig,
 } from '../../../../constants/bookingStatus';
 import { formatPickupDateTime } from '../../../../utils/datetime';
-import { computeOutstationDuration } from '../../../../utils/outstationSchedule';
+import {
+  computeOutstationDuration,
+  computeOutstationOneWayDuration,
+} from '../../../../utils/outstationSchedule';
 import { getCarBrandName, getCarModelName } from '../../../../utils/vehicleCatalog';
 import { isSameCity, getCityDisplayName } from '../../../../utils/cityValidation';
 import FareCard from '../components/FareCard';
@@ -164,6 +167,8 @@ const ConfirmAndPayPage = () => {
       if (draft.hourly.stayProvided != null) base.stayProvided = !!draft.hourly.stayProvided;
     } else if (draft.serviceType === SERVICE_TYPES.OUTSTATION) {
       base.days = draft.outstation.days;
+      base.tripType = draft.outstation?.tripType || TRIP_TYPE.ROUND_TRIP;
+      base.estimatedKm = Number(draft.outstation?.estimatedKm) || 0;
       base.scheduledAt =
         draft.outstation.pickupAt || draft.outstation.startDate;
       base.foodProvided = draft.outstation.needsFood;
@@ -322,14 +327,18 @@ const ConfirmAndPayPage = () => {
   // waiting on the next estimate round-trip.
   const handleOutstationPickupSave = useCallback(
     ({ pickupAt, expectedReturnAt: pickedReturnAt }) => {
-      // One-way has no return leg; the backend expects the return
-      // stamp to equal pickup (same rule as the variants page).
-      const expectedReturnAt =
-        draft.outstation?.tripType === 'one_way' ? pickupAt : pickedReturnAt;
-      const { days, nights } = computeOutstationDuration(
-        pickupAt,
-        expectedReturnAt,
-      );
+      const isOneWayTrip = draft.outstation?.tripType === 'one_way';
+      const durationMins = Number(draft.outstation?.estimatedDurationMinutes) || 0;
+      // One-way has no return leg; derive expectedReturnAt from route
+      // duration when available (or fall back to pickupAt).
+      const expectedReturnAt = isOneWayTrip
+        ? durationMins > 0
+          ? new Date(new Date(pickupAt).getTime() + durationMins * 60_000).toISOString()
+          : pickupAt
+        : pickedReturnAt;
+      const { days, nights } = isOneWayTrip
+        ? computeOutstationOneWayDuration(durationMins)
+        : computeOutstationDuration(pickupAt, expectedReturnAt);
       setOutstation({
         pickupAt,
         expectedReturnAt,
@@ -340,7 +349,7 @@ const ConfirmAndPayPage = () => {
       });
       setOutstationPickupEditOpen(false);
     },
-    [setOutstation, draft.outstation?.tripType],
+    [setOutstation, draft.outstation?.tripType, draft.outstation?.estimatedDurationMinutes],
   );
 
   // Allowance preview for the FoodStayCard subtitle. We pass the
@@ -814,6 +823,7 @@ const ConfirmAndPayPage = () => {
         minPickupDate={minPickupDate}
         minLeadHours={minLeadHours}
         tripType={draft.outstation?.tripType}
+        estimatedDurationMinutes={draft.outstation?.estimatedDurationMinutes || 0}
         onClose={() => setOutstationPickupEditOpen(false)}
         onSave={handleOutstationPickupSave}
       />
@@ -1149,6 +1159,11 @@ function TripSummary({ draft, car, onEditCar, onEditPickup }) {
                       ~{draft.hourly.estimatedKm} km
                     </span>
                   )}
+                  {!isHourly && !isMonthly && draft.outstation?.estimatedKm > 0 && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-gray-100 text-text shrink-0">
+                      ~{draft.outstation.estimatedKm} km
+                    </span>
+                  )}
                 </div>
                 <p className="text-sm font-medium text-text break-words">
                   {isHourly ? draft.dropoff?.address : dropAddress}
@@ -1213,7 +1228,13 @@ function TripSummary({ draft, car, onEditCar, onEditPickup }) {
             {!isHourly && (
               <FactRow
                 icon={Calendar}
-                label={isMonthly ? 'End Date' : 'Expected return'}
+                label={
+                  isMonthly
+                    ? 'End Date'
+                    : draft.outstation?.tripType === TRIP_TYPE.ONE_WAY
+                      ? 'Estimated arrival'
+                      : 'Expected return'
+                }
                 value={formatPickupDateTime(expectedReturn)}
               />
             )}
@@ -1426,6 +1447,7 @@ function OutstationPickupEditDialog({
   minPickupDate,
   minLeadHours,
   tripType,
+  estimatedDurationMinutes = 0,
   onClose,
   onSave,
 }) {
@@ -1437,6 +1459,7 @@ function OutstationPickupEditDialog({
       minPickupDate={minPickupDate}
       minLeadHours={minLeadHours}
       tripType={tripType}
+      estimatedDurationMinutes={estimatedDurationMinutes}
       onClose={onClose}
       onSave={onSave}
     />
@@ -1449,6 +1472,7 @@ function OutstationPickupEditDialogBody({
   minPickupDate,
   minLeadHours,
   tripType,
+  estimatedDurationMinutes = 0,
   onClose,
   onSave,
 }) {
@@ -1479,9 +1503,11 @@ function OutstationPickupEditDialogBody({
   // Trip preview to give the customer a sense of what the change does
   // before they commit. Mirrors the formula used downstream on save.
   const previewDuration = useMemo(() => {
-    if (tripType === 'one_way') return { days: 1, nights: 0 };
+    if (tripType === 'one_way') {
+      return computeOutstationOneWayDuration(estimatedDurationMinutes);
+    }
     return computeOutstationDuration(pickupAt, expectedReturnAt);
-  }, [pickupAt, expectedReturnAt, tripType]);
+  }, [pickupAt, expectedReturnAt, tripType, estimatedDurationMinutes]);
 
   const handlePickupChange = (iso) => {
     setPickupAt(iso);

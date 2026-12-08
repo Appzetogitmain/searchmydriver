@@ -33,6 +33,8 @@ import { SERVICE_TYPES, SERVICE_TYPE_LABELS } from '../../../../constants/servic
 import useBookingDraftStore from '../../../../store/user/useBookingDraftStore';
 import {
   computeOutstationDuration,
+  computeOutstationOneWayDuration,
+  formatRouteDuration,
 } from '../../../../utils/outstationSchedule';
 import { mergeScheduledDispatchConfig, TRIP_TYPE } from '../../../../constants/bookingStatus';
 import toast from 'react-hot-toast';
@@ -283,6 +285,7 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
   const navigate = useNavigate();
   const tripType = draft.tripType || TRIP_TYPE.ROUND_TRIP;
   const dailyRate = Number(pricing?.outstation?.dailyRate) || 0;
+  const perKmRate = Number(pricing?.outstation?.perKmRate) || 0;
   // Split allowance preview for the footer hint. We surface food-per-day
   // since it scales with the trip length the user is currently picking;
   // the per-night stay shows up on the Review page once nights are
@@ -332,15 +335,6 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
     return d.toISOString();
   })();
   const [expectedReturnAt, setExpectedReturnAt] = useState(initialReturnIso);
-
-  // Days = number of distinct calendar dates the trip spans (server
-  // mirrors this exact formula). Nights = days − 1. Falls back to a
-  // 0-day "no trip" placeholder when either endpoint is blank.
-  const { days, nights } = useMemo(() => {
-    if (tripType === TRIP_TYPE.ONE_WAY) return { days: 1, nights: 0 };
-    if (!pickupAt || !expectedReturnAt) return { days: 0, nights: 0 };
-    return computeOutstationDuration(pickupAt, expectedReturnAt);
-  }, [pickupAt, expectedReturnAt, tripType]);
 
   // Expected return must come AFTER the chosen pickup — feed the
   // picker the pickup moment as its min so the day-strip self-disables
@@ -674,6 +668,17 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
     ? Math.max(1, Math.round(route.durationSeconds / 60))
     : null;
 
+  // One-way calculates days from route travel minutes (24h blocks rounded
+  // up: ceil(min / 1440)). Round-trip uses distinct calendar dates between
+  // pickup and expected return. Nights = days − 1.
+  const { days, nights } = useMemo(() => {
+    if (tripType === TRIP_TYPE.ONE_WAY) {
+      return computeOutstationOneWayDuration(routeMin);
+    }
+    if (!pickupAt || !expectedReturnAt) return { days: 0, nights: 0 };
+    return computeOutstationDuration(pickupAt, expectedReturnAt);
+  }, [pickupAt, expectedReturnAt, tripType, routeMin]);
+
   /* ------------------------------------------------------------------ */
   /* Cars                                                                 */
   /* ------------------------------------------------------------------ */
@@ -775,9 +780,12 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
     // setDropoff mirrors address into outstation.destinationAddress.
     setDropoffStore(localDestination);
     const pickupIso = new Date(pickupAt).toISOString();
-    const returnIso = tripType === TRIP_TYPE.ONE_WAY
-      ? pickupIso
-      : new Date(expectedReturnAt).toISOString();
+    const returnIso =
+      tripType === TRIP_TYPE.ONE_WAY
+        ? routeMin > 0
+          ? new Date(new Date(pickupAt).getTime() + routeMin * 60_000).toISOString()
+          : pickupIso
+        : new Date(expectedReturnAt).toISOString();
     onPatch({
       tripType,
       pickupAt: pickupIso,
@@ -787,6 +795,13 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
       endDate: returnIso,
       days,
       nights,
+      estimatedKm:
+        routeKm != null
+          ? tripType === TRIP_TYPE.ROUND_TRIP
+            ? routeKm * 2
+            : routeKm
+          : 0,
+      estimatedDurationMinutes: routeMin || 0,
     });
     onContinue();
   };
@@ -810,8 +825,10 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
       footer={(
         <Footer
           priceHint={
-            dailyRate > 0
-              ? `₹${dailyRate}/day${formatAllowanceHint({
+            dailyRate > 0 || perKmRate > 0
+              ? `${dailyRate > 0 ? `₹${dailyRate}/day` : ''}${
+                  dailyRate > 0 && perKmRate > 0 ? ' + ' : ''
+                }${perKmRate > 0 ? `₹${perKmRate}/km` : ''}${formatAllowanceHint({
                   useLegacyAllowance,
                   foodAllowancePerDay,
                   stayAllowancePerNight,
@@ -944,7 +961,7 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
                   <>
                     <span className="text-slate-900">{routeKm} km</span>
                     {routeMin != null && (
-                      <span className="text-text-muted">· {routeMin} min</span>
+                      <span className="text-text-muted">· {formatRouteDuration(routeMin)}</span>
                     )}
                   </>
                 ) : route?.status === 'idle' || !route?.status ? (
@@ -956,6 +973,19 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
             </div>
           )}
         </div>
+
+        {tripType === TRIP_TYPE.ONE_WAY && route?.status === 'ok' && routeMin != null && (
+          <div className="mt-3 flex items-center justify-between bg-bg rounded-xl px-3 py-2">
+            <span className="text-xs text-text-muted inline-flex items-center gap-1.5">
+              <CalendarRange className="w-3.5 h-3.5" />
+              Estimated trip length
+            </span>
+            <span className="text-sm font-bold text-text">
+              {days} day{days > 1 ? 's' : ''} &middot; {nights} night
+              {nights === 1 ? '' : 's'}
+            </span>
+          </div>
+        )}
 
         <div className="mt-3 space-y-2">
           <div className="rounded-xl bg-bg px-3 py-2 flex items-center gap-2">

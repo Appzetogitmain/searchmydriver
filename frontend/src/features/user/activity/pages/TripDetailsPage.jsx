@@ -821,6 +821,17 @@ function FareCard({
         value: daily,
       });
     }
+    const distanceCharge = Number(breakdown?.distanceCharge) || 0;
+    if (distanceCharge > 0) {
+      const km = Number(breakdown?.estimatedKm || booking?.outstation?.estimatedKm) || 0;
+      const rate = Number(breakdown?.perKmRate) || 0;
+      lines.push({
+        label: km
+          ? `Distance (${km} km${rate > 0 ? ` \u00d7 \u20B9${rate}/km` : ''})`
+          : 'Distance charge',
+        value: distanceCharge,
+      });
+    }
     if (food > 0) {
       lines.push({
         label: days > 0 ? `Driver food \u00d7 ${days}` : 'Driver food',

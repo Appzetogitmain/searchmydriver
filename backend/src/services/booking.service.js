@@ -760,6 +760,21 @@ export function computeOutstationDuration(pickupAt, expectedReturnAt) {
 }
 
 /**
+ * One-way outstation duration from route travel minutes.
+ * Every 24-hour block (1440 min) counts as 1 day, rounded up:
+ *   e.g. 300 min -> 1 day, 0 nights
+ *   e.g. 1807 min -> 2 days, 1 night
+ *
+ * Falls back to `{ days: 1, nights: 0 }` when missing/non-positive.
+ */
+export function computeOutstationOneWayDuration(durationMinutes) {
+  const mins = Number(durationMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return { days: 1, nights: 0 };
+  const days = Math.max(1, Math.ceil(mins / 1440));
+  return { days, nights: Math.max(0, days - 1) };
+}
+
+/**
  * Compute the start + end Date for a booking-create payload. Used by
  * the per-car overlap check so we can compare windows across booking
  * types (instant vs scheduled hourly, outstation, etc.) without each
@@ -982,9 +997,24 @@ export async function createBookingService(userId, body) {
     serviceType === SERVICE_TYPES.OUTSTATION
       ? new Date(outstation?.expectedReturnAt || outstation?.endDate)
       : null;
+  const isOneWayOutstation =
+    serviceType === SERVICE_TYPES.OUTSTATION &&
+    outstation?.tripType === 'one_way';
+  const oneWayDurationMinutes = isOneWayOutstation
+    ? Number(outstation?.estimatedDurationMinutes) ||
+      (outstationPickupAt && outstationReturnAt
+        ? Math.max(
+            0,
+            (outstationReturnAt.getTime() - outstationPickupAt.getTime()) /
+              60_000,
+          )
+        : 0)
+    : 0;
   const outstationDuration =
     serviceType === SERVICE_TYPES.OUTSTATION
-      ? computeOutstationDuration(outstationPickupAt, outstationReturnAt)
+      ? isOneWayOutstation
+        ? computeOutstationOneWayDuration(oneWayDurationMinutes)
+        : computeOutstationDuration(outstationPickupAt, outstationReturnAt)
       : null;
 
   const estimate = await estimateFareService({
@@ -1174,6 +1204,7 @@ export async function createBookingService(userId, body) {
               needsStay: outstation.needsStay ?? true,
               needsFood: outstation.needsFood ?? true,
               estimatedKm: outstation.estimatedKm || 0,
+              estimatedDurationMinutes: Number(outstation.estimatedDurationMinutes) || 0,
               tripType: outstation.tripType || 'round_trip',
             }
           : null,

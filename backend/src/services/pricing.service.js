@@ -675,6 +675,7 @@ export function calculateHourlyFare({
  * allowances so admins can tune the two costs independently:
  *
  *   subtotal = dailyRate × days
+ *            + perKmRate × distanceKm
  *            + (foodProvided ? 0 : foodAllowancePerDay   × days)
  *            + (stayProvided ? 0 : stayAllowancePerNight × nights)
  *
@@ -696,9 +697,7 @@ export function calculateHourlyFare({
 export function calculateOutstationFare({
   pricing,
   days = 1,
-  // `actualKm` and `tollParking` accepted for back-compat with older
-  // callers; both are no-ops in the new pricing model.
-  actualKm: _actualKm = 0, // eslint-disable-line no-unused-vars
+  actualKm = 0,
   foodProvided = true,
   stayProvided = true,
   tollParking: _tollParking = 0, // eslint-disable-line no-unused-vars
@@ -713,6 +712,9 @@ export function calculateOutstationFare({
   const nights = Math.max(0, tripDays - 1);
 
   const dailyRate = Number(o.dailyRate) || 0;
+  const perKmRate = Math.max(0, Number(o.perKmRate) || 0);
+  const distanceKm = Math.max(0, Number(estimatedKm) || Number(actualKm) || 0);
+  const distanceCharge = round2(perKmRate * distanceKm);
   const foodAllowancePerDay = Number(o.foodAllowancePerDay) || 0;
   const stayAllowancePerNight = Number(o.stayAllowancePerNight) || 0;
   const legacyAllowancePerNight = Number(o.allowancePerNight) || 0;
@@ -757,10 +759,10 @@ export function calculateOutstationFare({
     oneWayCharge = rate * Math.max(0, estimatedKm || 0);
   }
 
-  const subtotal = dailyRateTotal + allowanceTotal + oneWayCharge;
+  const subtotal = dailyRateTotal + distanceCharge + allowanceTotal + oneWayCharge;
   // Outstation: the food + stay (and any legacy combined) allowance
   // is pass-through to the driver — no platform commission on it.
-  // Only the daily-rate portion is commissionable.
+  // Daily-rate and distance charges are commissionable.
   const layers = applyPlatformLayers(
     subtotal,
     pricing,
@@ -774,6 +776,9 @@ export function calculateOutstationFare({
     // ── New shape ──
     dailyRate: round2(dailyRate),
     dailyRateTotal: round2(dailyRateTotal),
+    perKmRate: round2(perKmRate),
+    estimatedKm: round2(distanceKm),
+    distanceCharge: round2(distanceCharge),
     foodAllowancePerDay: round2(foodAllowancePerDay),
     foodAllowanceTotal: round2(foodAllowanceTotal),
     stayAllowancePerNight: round2(stayAllowancePerNight),

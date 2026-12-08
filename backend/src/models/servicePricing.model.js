@@ -181,6 +181,8 @@ const outstationSchema = new mongoose.Schema(
   {
     /** Flat ₹ charged per day of the trip — the only base fare. */
     dailyRate: { type: Number, default: 0, min: 0 },
+    /** Dynamic ₹ charged per km alongside the daily driver rate. */
+    perKmRate: { type: Number, default: 0, min: 0 },
     /**
      * Driver food allowance, charged once per day of the trip. Waived
      * when the customer opts into arranging the driver's food

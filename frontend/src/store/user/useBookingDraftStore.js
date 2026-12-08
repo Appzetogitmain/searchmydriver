@@ -61,6 +61,8 @@ const DEFAULT_STATE = {
     endDate: null,
     days: null,
     nights: null,
+    estimatedKm: 0,
+    estimatedDurationMinutes: 0,
     // Today the customer UI flips both flags together via a single
     // "I'll arrange the driver's food and stay" toggle. The two
     // booleans are kept on the draft (and forwarded to the backend)
@@ -230,10 +232,19 @@ const useBookingDraftStore = create(
           // older flow. The backend accepts either pair (see
           // validateCreateInput in booking.service.js).
           const pickupAt = s.outstation.pickupAt || s.outstation.startDate;
+          const durationMinutes = Number(s.outstation.estimatedDurationMinutes) || 0;
+          const fallbackOneWayReturn =
+            s.outstation.tripType === 'one_way' && pickupAt
+              ? durationMinutes > 0
+                ? new Date(
+                    new Date(pickupAt).getTime() + durationMinutes * 60_000,
+                  ).toISOString()
+                : pickupAt
+              : null;
           const expectedReturnAt =
             s.outstation.expectedReturnAt ||
             s.outstation.endDate ||
-            (s.outstation.tripType === 'one_way' ? pickupAt : null);
+            fallbackOneWayReturn;
           payload.outstation = {
             tripType: s.outstation.tripType,
             destinationAddress: s.outstation.destinationAddress,
@@ -243,6 +254,8 @@ const useBookingDraftStore = create(
             endDate: expectedReturnAt,
             days: s.outstation.days,
             nights: s.outstation.nights,
+            estimatedKm: Number(s.outstation.estimatedKm) || 0,
+            estimatedDurationMinutes: durationMinutes,
             needsStay: s.outstation.needsStay,
             needsFood: s.outstation.needsFood,
           };

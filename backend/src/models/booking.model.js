@@ -66,6 +66,7 @@ const outstationDetailsSchema = new mongoose.Schema(
     needsStay: { type: Boolean, default: true },
     needsFood: { type: Boolean, default: true },
     estimatedKm: { type: Number, default: 0, min: 0 },
+    estimatedDurationMinutes: { type: Number, default: 0, min: 0 },
     tripType: {
       type: String,
       enum: TRIP_TYPE_LIST,
