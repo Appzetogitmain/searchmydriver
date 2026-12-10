@@ -66,6 +66,7 @@ const outstationDetailsSchema = new mongoose.Schema(
     needsStay: { type: Boolean, default: true },
     needsFood: { type: Boolean, default: true },
     estimatedKm: { type: Number, default: 0, min: 0 },
+    estimatedDurationMinutes: { type: Number, default: 0, min: 0 },
     tripType: {
       type: String,
       enum: TRIP_TYPE_LIST,
@@ -575,6 +576,28 @@ const bookingSchema = new mongoose.Schema(
       lastPingCoords: { type: [Number], default: undefined }, // [lng, lat]
       /** GPS samples accepted into `actualKm` — a confidence signal for support. */
       pingCount: { type: Number, default: 0, min: 0 },
+    },
+
+    /**
+     * Early-finish proration on an outstation booking. The customer prepays
+     * `outstation.days`; if the trip wraps up sooner, `calculateFinalTripFare`
+     * rebuilds `fareSnapshot` on the days actually used (24-hour blocks,
+     * floored at one day, capped at the days booked) and the overpayment is
+     * credited back to their wallet at completion.
+     *
+     * `settledAt` is the idempotency guard — a second completion attempt
+     * must never issue a second refund.
+     */
+    fareProration: {
+      bookedDays: { type: Number, default: 0, min: 0 },
+      billedDays: { type: Number, default: 0, min: 0 },
+      refundRupees: { type: Number, default: 0, min: 0 },
+      refundTxId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'WalletTransaction',
+        default: null,
+      },
+      settledAt: { type: Date, default: null },
     },
 
     waiting: {

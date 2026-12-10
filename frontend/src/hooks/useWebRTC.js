@@ -5,6 +5,8 @@ import { C2S_EVENTS, S2C_EVENTS } from '../constants/socketEvents';
 import useCallStore from '../store/useCallStore';
 import useSocketStore from '../store/useSocketStore';
 import { startRingtone, stopRingtone, startRingback, stopRingback, stopAllTones } from '../utils/callTones';
+import { telHref } from '../utils/phone';
+import { requestNativeMicPermission } from '../utils/nativeMic';
 
 /** Used only if the server can't be asked for ICE servers. */
 const FALLBACK_ICE_SERVERS = [
@@ -15,6 +17,12 @@ const ICE_CACHE_MS = 5 * 60 * 1000;
 const RING_TIMEOUT_MS = 45_000;
 /** How long "disconnected" may last before we give up on the call. */
 const MEDIA_DISCONNECT_GRACE_MS = 10_000;
+/**
+ * How long the callee waits, after the media path fails, for the caller's ICE
+ * restart to arrive before giving up. Only the caller restarts, so that one
+ * side doesn't fight the other (SDP glare).
+ */
+const ICE_RESTART_WAIT_MS = 12_000;
 /** Upper bound for one queued signalling step (ICE fetch is capped at 5s). */
 const SIGNAL_STEP_TIMEOUT_MS = 10_000;
 const AUDIO_CONSTRAINTS = {
@@ -72,6 +80,22 @@ async function request(event, payload, timeoutMs = 8000) {
   return s.timeout(timeoutMs).emitWithAck(event, payload);
 }
 
+/**
+ * Microphone access. Inside the Flutter / React Native wrapper the WebView
+ * blocks `getUserMedia` until the *native* app has granted RECORD_AUDIO, so we
+ * ask the wrapper's bridge first (a no-op in a plain browser).
+ * See `deploy/flutter-app-calling.md`.
+ */
+async function acquireMicrophone() {
+  const native = await requestNativeMicPermission();
+  if (native === false) {
+    const err = new Error('Microphone permission denied by the app');
+    err.name = 'NotAllowedError';
+    throw err;
+  }
+  return navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
+}
+
 function micErrorMessage(err) {
   const name = err?.name || '';
   if (name === 'NotAllowedError' || name === 'SecurityError') {
@@ -121,6 +145,12 @@ export function useWebRTC() {
   const ringTimerRef = useRef(null);
   const disconnectTimerRef = useRef(null);
   const iceCacheRef = useRef({ servers: null, at: 0 });
+  /** The peer's phone number, for the dialer fallback when the app call fails. */
+  const phoneRef = useRef(null);
+  /** RTCConfiguration in use, so an ICE restart can switch to relay-only. */
+  const pcConfigRef = useRef(null);
+  /** One ICE restart per call; a second failure ends it. */
+  const iceRestartedRef = useRef(false);
 
   /* ---------------- helpers ---------------- */
 
@@ -149,6 +179,9 @@ export function useWebRTC() {
     callIdRef.current = null;
     bookingIdRef.current = null;
     roleRef.current = null;
+    phoneRef.current = null;
+    pcConfigRef.current = null;
+    iceRestartedRef.current = false;
     outgoingCandidatesRef.current = [];
     offerAckedRef.current = false;
     remoteCandidatesRef.current = [];
@@ -178,14 +211,91 @@ export function useWebRTC() {
     return FALLBACK_ICE_SERVERS;
   }, []);
 
-  /** Local hang-up because the connection itself failed. */
-  const failCall = useCallback((message) => {
+  /**
+   * Tell the server which candidate types we actually gathered when a call's
+   * media failed. Without this, a missing/blocked TURN server is invisible in
+   * production — everyone just sees "could not connect".
+   */
+  const reportMediaFailure = useCallback(async (state) => {
+    const pc = pcRef.current;
+    const callId = callIdRef.current;
+    if (!pc || !callId) return;
+    let localCandidateTypes = '';
+    let remoteCandidateTypes = '';
+    try {
+      const stats = await pc.getStats();
+      const local = new Set();
+      const remote = new Set();
+      stats.forEach((entry) => {
+        if (entry.type === 'local-candidate' && entry.candidateType) local.add(entry.candidateType);
+        if (entry.type === 'remote-candidate' && entry.candidateType) remote.add(entry.candidateType);
+      });
+      localCandidateTypes = [...local].join('/');
+      remoteCandidateTypes = [...remote].join('/');
+    } catch {
+      /* stats are best-effort */
+    }
+    getSocket()?.emit(C2S_EVENTS.CALL_DIAGNOSTICS, {
+      callId,
+      role: roleRef.current,
+      state,
+      localCandidateTypes,
+      remoteCandidateTypes,
+      relayTried: iceRestartedRef.current,
+    });
+  }, []);
+
+  /**
+   * Local hang-up because the connection itself failed. When we know the
+   * peer's number, the call continues over the phone network rather than
+   * leaving the driver with a dead button.
+   */
+  const failCall = useCallback(async (message) => {
     const callId = callIdRef.current;
     if (!callId) return;
+    await reportMediaFailure('failed');
+    // Only the side that dialled falls back to the dialer: if both did, each
+    // would ring a busy line. Read before teardown — teardown clears the ref.
+    const href = roleRef.current === 'caller' ? telHref(phoneRef.current) : null;
     getSocket()?.emit(C2S_EVENTS.CALL_END, { callId, reason: 'failed' });
     teardown();
-    toast.error(message);
-  }, [teardown]);
+    if (href) {
+      toast(`${message} Placing a normal phone call instead…`, { icon: '\ud83d\udcde', duration: 5000 });
+      setTimeout(() => {
+        window.location.href = href;
+      }, 800);
+    } else {
+      toast.error(message);
+    }
+  }, [teardown, reportMediaFailure]);
+
+  /**
+   * A direct peer-to-peer path has failed. Restart ICE forced through TURN —
+   * one relay candidate is enough to carry the call. Only the caller does
+   * this, so the two sides can't collide with competing offers.
+   */
+  const attemptIceRestart = useCallback(async () => {
+    const pc = pcRef.current;
+    const callId = callIdRef.current;
+    const bookingId = bookingIdRef.current;
+    if (!pc || !callId || iceRestartedRef.current || roleRef.current !== 'caller') return false;
+    iceRestartedRef.current = true;
+    try {
+      pc.setConfiguration?.({ ...(pcConfigRef.current || {}), iceTransportPolicy: 'relay' });
+      const offer = await pc.createOffer({ iceRestart: true });
+      await pc.setLocalDescription(offer);
+      const res = await request(C2S_EVENTS.CALL_SIGNAL, {
+        type: 'renegotiate',
+        callId,
+        bookingId,
+        description: { type: offer.type, sdp: offer.sdp },
+      });
+      return Boolean(res?.ok);
+    } catch (err) {
+      console.warn('[call] ICE restart failed', err);
+      return false;
+    }
+  }, []);
 
   const addRemoteCandidate = useCallback(async (candidate) => {
     const pc = pcRef.current;
@@ -209,7 +319,10 @@ export function useWebRTC() {
   }, [addRemoteCandidate]);
 
   const createPeer = useCallback((iceServers, callId, bookingId) => {
-    const pc = new RTCPeerConnection({ iceServers });
+    const config = { iceServers };
+    pcConfigRef.current = config;
+    iceRestartedRef.current = false;
+    const pc = new RTCPeerConnection(config);
 
     pc.onicecandidate = (event) => {
       if (!event.candidate || callIdRef.current !== callId) return;
@@ -241,7 +354,32 @@ export function useWebRTC() {
           MEDIA_DISCONNECT_GRACE_MS,
         );
       } else if (state === 'failed') {
-        failCall('Could not connect the call. Check your internet connection and try again.');
+        clearTimeout(disconnectTimerRef.current);
+        disconnectTimerRef.current = null;
+        const giveUp = () => {
+          const current = pcRef.current;
+          const now = current?.connectionState || current?.iceConnectionState;
+          if (callIdRef.current !== callId) return;
+          if (now === 'connected' || now === 'completed') return;
+          failCall('Could not connect the call. Check your internet connection and try again.');
+        };
+        if (roleRef.current === 'caller' && !iceRestartedRef.current) {
+          attemptIceRestart().then((started) => {
+            if (callIdRef.current !== callId) return;
+            if (!started) {
+              giveUp();
+              return;
+            }
+            // Give the relayed path a window to come up before giving up.
+            clearTimeout(disconnectTimerRef.current);
+            disconnectTimerRef.current = setTimeout(giveUp, ICE_RESTART_WAIT_MS);
+          });
+        } else if (roleRef.current === 'callee' && !iceRestartedRef.current) {
+          // Wait for the caller's ICE restart rather than killing the call.
+          disconnectTimerRef.current = setTimeout(giveUp, ICE_RESTART_WAIT_MS);
+        } else {
+          giveUp();
+        }
       }
     };
     pc.onconnectionstatechange = onState;
@@ -252,7 +390,26 @@ export function useWebRTC() {
 
     pcRef.current = pc;
     return pc;
-  }, [sendSignal, failCall]);
+  }, [sendSignal, failCall, attemptIceRestart]);
+
+  /**
+   * The in-app call could not be set up locally (no mic, or signalling died).
+   * Fall back to the phone dialer when we know the number.
+   */
+  const abortToDialer = useCallback((message, { reject } = {}) => {
+    const callId = callIdRef.current;
+    const href = telHref(phoneRef.current);
+    if (reject && callId) getSocket()?.emit(C2S_EVENTS.CALL_REJECT, { callId });
+    teardown();
+    if (href) {
+      toast(`${message} Placing a normal phone call instead…`, { icon: '\ud83d\udcde', duration: 6000 });
+      setTimeout(() => {
+        window.location.href = href;
+      }, 800);
+    } else {
+      toast.error(message);
+    }
+  }, [teardown]);
 
   /* ---------------- incoming ---------------- */
 
@@ -269,6 +426,7 @@ export function useWebRTC() {
     callIdRef.current = callId;
     bookingIdRef.current = bookingId;
     roleRef.current = 'callee';
+    phoneRef.current = caller?.phone || null;
     store.receiveCall({
       callId,
       bookingId,
@@ -294,9 +452,44 @@ export function useWebRTC() {
       if (callIdRef.current === callId) {
         getSocket()?.emit(C2S_EVENTS.CALL_REJECT, { callId });
         teardown();
+        toast.error('Could not set up the incoming call.');
       }
     }
   }, [createPeer, flushRemoteCandidates, getIceServers, teardown]);
+
+  /**
+   * Mid-call renegotiation (the peer restarted ICE, usually because the direct
+   * path died or the network changed). Answer it in place: the call, its id and
+   * its media tracks all survive.
+   */
+  const handleRenegotiate = useCallback(async (description) => {
+    const pc = pcRef.current;
+    const callId = callIdRef.current;
+    const bookingId = bookingIdRef.current;
+    if (!pc || !description?.sdp) return;
+
+    if (description.type === 'offer') {
+      // The peer is driving a recovery attempt — stop our own give-up timer.
+      clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+      iceRestartedRef.current = true;
+      await pc.setRemoteDescription(description);
+      await flushRemoteCandidates();
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await request(C2S_EVENTS.CALL_SIGNAL, {
+        type: 'renegotiate',
+        callId,
+        bookingId,
+        description: { type: answer.type, sdp: answer.sdp },
+      }).catch(() => {});
+      return;
+    }
+    if (description.type === 'answer' && pc.signalingState === 'have-local-offer') {
+      await pc.setRemoteDescription(description);
+      await flushRemoteCandidates();
+    }
+  }, [flushRemoteCandidates]);
 
   const handleSignal = useCallback(async (payload) => {
     const { type, callId } = payload || {};
@@ -313,10 +506,12 @@ export function useWebRTC() {
       useCallStore.getState().setConnecting();
       await pcRef.current.setRemoteDescription(payload.answer);
       await flushRemoteCandidates();
+    } else if (type === 'renegotiate') {
+      await handleRenegotiate(payload.description);
     } else if (type === 'candidate') {
       await addRemoteCandidate(payload.candidate);
     }
-  }, [setupIncoming, flushRemoteCandidates, addRemoteCandidate]);
+  }, [setupIncoming, flushRemoteCandidates, addRemoteCandidate, handleRenegotiate]);
 
   const enqueue = useCallback((fn) => {
     chainRef.current = chainRef.current
@@ -388,7 +583,10 @@ export function useWebRTC() {
 
   // Tear down if the tab is closed mid-call so the other side isn't left hanging.
   useEffect(() => {
-    const onUnload = () => {
+    const onUnload = (event) => {
+      // `persisted` means the page is only being frozen (back/forward cache,
+      // or the app being backgrounded on iOS) — the call must survive that.
+      if (event?.persisted) return;
       if (callIdRef.current) getSocket()?.emit(C2S_EVENTS.CALL_END, { callId: callIdRef.current });
     };
     window.addEventListener('pagehide', onUnload);
@@ -397,7 +595,7 @@ export function useWebRTC() {
 
   /* ---------------- actions ---------------- */
 
-  const startCall = useCallback(async (bookingId, name, photo) => {
+  const startCall = useCallback(async (bookingId, name, photo, phone) => {
     if (!bookingId) return false;
     if (!canUseAppCalling()) {
       toast.error('In-app calling needs a secure (https) connection and a supported browser.');
@@ -414,14 +612,15 @@ export function useWebRTC() {
     bookingIdRef.current = bookingId;
     roleRef.current = 'caller';
     offerAckedRef.current = false;
+    phoneRef.current = phone || null;
     useCallStore.getState().initiateCall({ callId, bookingId, name, photo });
 
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
+      stream = await acquireMicrophone();
     } catch (err) {
-      if (callIdRef.current === callId) teardown();
-      toast.error(micErrorMessage(err));
+      console.warn('[call] microphone unavailable', err);
+      if (callIdRef.current === callId) abortToDialer(micErrorMessage(err));
       return true;
     }
     if (callIdRef.current !== callId) {
@@ -450,8 +649,14 @@ export function useWebRTC() {
       });
       if (callIdRef.current !== callId) return true;
       if (!res?.ok) {
-        teardown();
-        toast.error(OFFER_ERRORS[res?.error] || OFFER_ERRORS.server);
+        const message = OFFER_ERRORS[res?.error] || OFFER_ERRORS.server;
+        // "busy"/"forbidden" are real answers, not failures: don't dial out.
+        if (res?.error === 'busy' || res?.error === 'forbidden' || res?.error === 'ended') {
+          teardown();
+          toast.error(message);
+        } else {
+          abortToDialer(message);
+        }
         return true;
       }
 
@@ -473,12 +678,13 @@ export function useWebRTC() {
       console.error('[call] failed to start call', err);
       if (callIdRef.current === callId) {
         getSocket()?.emit(C2S_EVENTS.CALL_END, { callId });
-        teardown();
-        toast.error(err?.message === 'offline' ? 'You are offline. Reconnecting…' : OFFER_ERRORS.server);
+        abortToDialer(
+          err?.message === 'offline' ? 'You are offline.' : OFFER_ERRORS.server,
+        );
       }
     }
     return true;
-  }, [createPeer, getIceServers, sendSignal, teardown]);
+  }, [createPeer, getIceServers, sendSignal, teardown, abortToDialer]);
 
   const answerCall = useCallback(async () => {
     const callId = callIdRef.current;
@@ -495,11 +701,11 @@ export function useWebRTC() {
 
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
+      stream = await acquireMicrophone();
     } catch (err) {
-      getSocket()?.emit(C2S_EVENTS.CALL_REJECT, { callId });
-      teardown();
-      toast.error(micErrorMessage(err));
+      console.warn('[call] microphone unavailable', err);
+      // The caller is told we declined; we can't answer without a mic.
+      abortToDialer(micErrorMessage(err), { reject: true });
       return;
     }
     if (callIdRef.current !== callId || !pcRef.current) {
@@ -535,7 +741,7 @@ export function useWebRTC() {
         toast.error('Could not answer the call.');
       }
     }
-  }, [teardown]);
+  }, [teardown, abortToDialer]);
 
   const rejectCall = useCallback(() => {
     const callId = callIdRef.current;

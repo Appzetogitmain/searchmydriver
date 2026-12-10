@@ -670,11 +670,50 @@ export function calculateHourlyFare({
 
 // ─── OUTSTATION fare ──────────────────────────────────────────────────────────
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How many days an outstation trip is actually billed for.
+ *
+ * The customer books (and prepays) N days, but a 5-day trip that wraps up
+ * in 3 should only cost 3 days of daily rate, food and stay. Billing runs
+ * on rolling 24-hour blocks from the moment the ride started, with any
+ * partial block rounded up:
+ *
+ *   started 09:00 Mon → ended 14:00 Wed  = 53h  → 3 blocks → 3 days
+ *   started 09:00 Mon → ended 09:00 Thu  = 72h  → 3 blocks → 3 days
+ *   started 09:00 Mon → ended 09:01 Thu  = 72h+ → 4 blocks → 4 days
+ *
+ * 24-hour blocks rather than calendar dates: it is timezone-free (a 23:00
+ * pickup would otherwise bill 2 days for a 2-hour trip once the server's
+ * UTC date rolled over) and it matches what the driver's time is worth.
+ *
+ * Two clamps:
+ *   - floor of 1 day — a trip abandoned after five minutes still owes the
+ *     minimum base of one day.
+ *   - ceiling of `bookedDays` — overruns are priced through the separate
+ *     extension flow (`booking.extension.additionalDays`), so proration
+ *     must never become a second, uncapped way to bill for extra days.
+ *
+ * Returns `bookedDays` untouched when the ride never started, so the
+ * cancellation paths keep their existing behaviour.
+ */
+export function billedOutstationDays({ startedAt, endedAt, bookedDays } = {}) {
+  const booked = Math.max(1, Math.ceil(Number(bookedDays) || 1));
+  if (!startedAt || !endedAt) return booked;
+  const startMs = new Date(startedAt).getTime();
+  const endMs = new Date(endedAt).getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return booked;
+  const used = Math.ceil((endMs - startMs) / DAY_MS);
+  return Math.min(booked, Math.max(1, used));
+}
+
 /**
  * Outstation pricing model — split food (per day) and stay (per night)
  * allowances so admins can tune the two costs independently:
  *
  *   subtotal = dailyRate × days
+ *            + perKmRate × distanceKm
  *            + (foodProvided ? 0 : foodAllowancePerDay   × days)
  *            + (stayProvided ? 0 : stayAllowancePerNight × nights)
  *
@@ -696,9 +735,8 @@ export function calculateHourlyFare({
 export function calculateOutstationFare({
   pricing,
   days = 1,
-  // `actualKm` and `tollParking` accepted for back-compat with older
-  // callers; both are no-ops in the new pricing model.
-  actualKm: _actualKm = 0, // eslint-disable-line no-unused-vars
+  billedDays = null,
+  actualKm = 0,
   foodProvided = true,
   stayProvided = true,
   tollParking: _tollParking = 0, // eslint-disable-line no-unused-vars
@@ -709,10 +747,20 @@ export function calculateOutstationFare({
   if (!pricing) throw new ApiError(400, 'Service pricing is required for fare calculation');
   const o = pricing.outstation || {};
 
-  const tripDays = Math.max(1, Math.ceil(days));
+  // `days` is what the customer booked and paid for upfront. `billedDays`
+  // is what they actually used (see `billedOutstationDays`) and is what the
+  // duration-scaled components are charged on. At quote time the two are
+  // identical; they diverge only when a trip ends early.
+  const bookedDays = Math.max(1, Math.ceil(days));
+  const tripDays = billedDays == null
+    ? bookedDays
+    : Math.min(bookedDays, Math.max(1, Math.ceil(billedDays)));
   const nights = Math.max(0, tripDays - 1);
 
   const dailyRate = Number(o.dailyRate) || 0;
+  const perKmRate = Math.max(0, Number(o.perKmRate) || 0);
+  const distanceKm = Math.max(0, Number(estimatedKm) || Number(actualKm) || 0);
+  const distanceCharge = round2(perKmRate * distanceKm);
   const foodAllowancePerDay = Number(o.foodAllowancePerDay) || 0;
   const stayAllowancePerNight = Number(o.stayAllowancePerNight) || 0;
   const legacyAllowancePerNight = Number(o.allowancePerNight) || 0;
@@ -757,10 +805,10 @@ export function calculateOutstationFare({
     oneWayCharge = rate * Math.max(0, estimatedKm || 0);
   }
 
-  const subtotal = dailyRateTotal + allowanceTotal + oneWayCharge;
+  const subtotal = dailyRateTotal + distanceCharge + allowanceTotal + oneWayCharge;
   // Outstation: the food + stay (and any legacy combined) allowance
   // is pass-through to the driver — no platform commission on it.
-  // Only the daily-rate portion is commissionable.
+  // Daily-rate and distance charges are commissionable.
   const layers = applyPlatformLayers(
     subtotal,
     pricing,
@@ -769,11 +817,19 @@ export function calculateOutstationFare({
 
   return {
     serviceType: SERVICE_TYPES.OUTSTATION,
+    // `days` stays the number every duration-scaled line was charged on, so
+    // existing readers keep rendering a consistent breakdown. `bookedDays`
+    // and `proratedDays` let completed-trip screens explain the difference.
     days: tripDays,
+    bookedDays,
+    proratedDays: Math.max(0, bookedDays - tripDays),
     nights,
     // ── New shape ──
     dailyRate: round2(dailyRate),
     dailyRateTotal: round2(dailyRateTotal),
+    perKmRate: round2(perKmRate),
+    estimatedKm: round2(distanceKm),
+    distanceCharge: round2(distanceCharge),
     foodAllowancePerDay: round2(foodAllowancePerDay),
     foodAllowanceTotal: round2(foodAllowanceTotal),
     stayAllowancePerNight: round2(stayAllowancePerNight),
@@ -1147,6 +1203,15 @@ export async function calculateFinalTripFare({
     });
   } else if (isOutstation) {
     const days = Number(booking.outstation?.days) || 1;
+    // Charge for the days actually used, floored at one and capped at the
+    // days booked. `tripEndedAt` is frozen on the first End-trip tap, so
+    // this is stable across end-trip → driver-confirms → complete and
+    // across repeat taps.
+    const billedDays = billedOutstationDays({
+      startedAt: booking.timeline?.startedAt,
+      endedAt: booking.timeline?.tripEndedAt,
+      bookedDays: days,
+    });
     const wasNightTriggered = Boolean(
       booking.fareSnapshot?.breakdown?.nightChargeTriggered ||
         (Number(booking.fareSnapshot?.breakdown?.nightCharge) > 0),
@@ -1160,6 +1225,7 @@ export async function calculateFinalTripFare({
     fareBreakdown = calculateOutstationFare({
       pricing,
       days,
+      billedDays,
       actualKm: kmDistance,
       foodProvided: booking.outstation?.needsFood ?? true,
       stayProvided: booking.outstation?.needsStay ?? true,

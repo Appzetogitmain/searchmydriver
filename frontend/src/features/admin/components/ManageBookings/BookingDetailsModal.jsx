@@ -321,6 +321,21 @@ const BookingDetailsModal = ({
                   value={`${outstation.estimatedKm} km`}
                 />
               ) : null}
+              {/* Early-finish proration: the customer prepaid `days` but was
+                  billed on the days actually used, with the difference
+                  credited back to their wallet at completion. Surfaced here
+                  so support can reconcile a fare that came in under the
+                  quote without digging through the wallet ledger. */}
+              {Number(booking?.fareProration?.refundRupees) > 0 ? (
+                <Field
+                  label="Billed duration"
+                  value={`${booking.fareProration.billedDays} of ${
+                    booking.fareProration.bookedDays
+                  } days · ₹${
+                    booking.fareProration.refundRupees
+                  } refunded`}
+                />
+              ) : null}
               <Field
                 label="Needs stay"
                 value={outstation.needsStay ? 'Yes' : 'No'}

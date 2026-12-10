@@ -28,6 +28,8 @@ export const C2S_EVENTS = Object.freeze({
   CALL_ICE_SERVERS: 'call:ice-servers',
   /** Ack-based: returns a call still ringing for this account (app opened from push). */
   CALL_FETCH_PENDING: 'call:fetch-pending',
+  /** Fire-and-forget: client reports why a call's media failed (server logs it). */
+  CALL_DIAGNOSTICS: 'call:diagnostics',
 });
 
 /** Server → Client */

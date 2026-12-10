@@ -262,6 +262,9 @@ export async function getDriverEligibleTripRequestsService(driverId, filters = {
   const driver = await Driver.findById(driverId).lean();
   if (!driver) return [];
   if (driver.approvalStatus === 'suspended') return [];
+  // Offline means offline: no requests are shown while the driver's toggle is
+  // off, so there is nothing for them to accept until they go online again.
+  if (!driver.isOnline) return [];
 
   const driverCity = (driver.city || '').trim().toLowerCase();
   const driverHomeZone = driver.homeZone ? String(driver.homeZone) : null;

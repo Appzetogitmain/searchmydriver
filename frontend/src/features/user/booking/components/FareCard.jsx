@@ -70,6 +70,10 @@ function buildOutstationRows(bd) {
   const days = Number(bd.days) || 1;
   const nights = Number(bd.nights) || 0;
   const dailyRate = Number(bd.dailyRate) || 0;
+  const perKmRate = Number(bd.perKmRate) || 0;
+  const estimatedKm = Number(bd.estimatedKm) || 0;
+  const distanceCharge = Number(bd.distanceCharge) || 0;
+  const oneWayCharge = Number(bd.oneWayCharge) || 0;
   const foodPerDay = Number(bd.foodAllowancePerDay) || 0;
   const stayPerNight = Number(bd.stayAllowancePerNight) || 0;
   const foodTotal = Number(bd.foodAllowanceTotal) || 0;
@@ -80,6 +84,16 @@ function buildOutstationRows(bd) {
     [
       `Daily rate ${rupees(dailyRate)} \u00d7 ${days} day${days === 1 ? '' : 's'}`,
       bd.dailyRateTotal,
+    ],
+    [
+      `Distance (${estimatedKm} km${perKmRate > 0 ? ` \u00d7 ${rupees(perKmRate)}/km` : ''})`,
+      distanceCharge,
+      !(distanceCharge > 0),
+    ],
+    [
+      `One-way distance (${estimatedKm} km)`,
+      oneWayCharge,
+      !(oneWayCharge > 0),
     ],
     // Per-day food (new model). Suppress when admin hasn't configured
     // it or the customer opted to feed the driver themselves.

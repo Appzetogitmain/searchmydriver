@@ -322,6 +322,20 @@ function extractBookingFareDetails(booking) {
     });
   }
 
+  // Outstation distance charge (per-km alongside daily rate)
+  const distanceCharge = Number(bd.distanceCharge) || 0;
+  if (distanceCharge > 0) {
+    const km = bd.estimatedKm || booking?.outstation?.estimatedKm;
+    const rate = Number(bd.perKmRate) || 0;
+    charges.push({
+      label: km
+        ? `Distance (${km} km${rate > 0 ? ` × ₹${rate}/km` : ''})`
+        : 'Distance Charge',
+      amount: distanceCharge,
+      type: 'distance',
+    });
+  }
+
   // One-way charge (if applied / > 0)
   if (oneWayCharge > 0) {
     const km = bd.estimatedKm || booking?.hourly?.estimatedKm;

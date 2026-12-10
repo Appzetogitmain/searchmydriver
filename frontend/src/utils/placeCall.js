@@ -2,32 +2,32 @@ import toast from 'react-hot-toast';
 import useCallStore from '../store/useCallStore';
 import useSocketStore from '../store/useSocketStore';
 import { canUseAppCalling } from '../hooks/useWebRTC';
+import { telHref } from './phone';
 
-/** `tel:` link for an Indian mobile (adds +91 to bare 10-digit numbers). */
-export function telHref(phone) {
-  if (!phone) return null;
-  const raw = String(phone).trim();
-  const digits = raw.replace(/\D/g, '');
-  if (!digits) return null;
-  if (raw.startsWith('+')) return `tel:+${digits}`;
-  if (digits.length === 10) return `tel:+91${digits}`;
-  return `tel:+${digits}`;
-}
+// Re-exported for the pages that already import it from here.
+export { telHref };
 
 /**
  * The one entry point for every "Call" button on a trip.
  *
- * Prefers the in-app (WebRTC) call. Falls back to the phone dialer only when
+ * Prefers the in-app (WebRTC) call. Falls back to the phone dialer when
  * in-app calling can't work here (insecure context, unsupported browser, or
- * socket offline) and a number is known.
+ * socket offline) and a number is known — and, via `useWebRTC`, when an
+ * in-app call is attempted but the microphone or the media path fails.
  */
 export function placeCall({ bookingId, name, photo, phone }) {
   const { startCall, callState } = useCallStore.getState();
-  if (callState !== 'idle') return;
+  if (callState !== 'idle') {
+    // Without this the button would appear dead while a call is up.
+    toast('You are already on a call', { icon: '\ud83d\udcde' });
+    return;
+  }
 
   const socketReady = Boolean(useSocketStore.getState().socket?.connected);
   if (bookingId && startCall && canUseAppCalling() && socketReady) {
-    startCall(bookingId, name, photo);
+    // `phone` is handed over too: if the in-app call can't be set up or the
+    // media never connects, useWebRTC falls back to the phone dialer.
+    startCall(bookingId, name, photo, phone);
     return;
   }
 

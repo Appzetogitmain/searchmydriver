@@ -21,6 +21,9 @@ import { BOOKING_TYPE, TRIP_TYPE_LABELS } from '../../../../constants/bookingSta
 import { formatDistance } from '../../../../utils/geo';
 import { formatCurrency } from '../../../../utils/formatters';
 import useDriverAuthStore from '../../../../store/useDriverAuthStore';
+import { useDriverOnlineStore } from '../../../../store/driver/useDriverOnlineStore';
+import { useCachedQuery } from '../../../../hooks/useCachedQuery';
+import { buildCacheKey } from '../../../../store/lib/buildCacheKey';
 import Button from '../../../../components/Button';
 import { showSystemNotification } from '../../../../utils/systemNotification';
 
@@ -277,6 +280,16 @@ const BookingOfferModal = () => {
   const driver = useDriverAuthStore((s) => s.driver);
   const navigate = useNavigate();
 
+  // The server's view of the toggle. The persisted auth store can be stale
+  // after a reload, and acting on a stale `true` is what let offline drivers
+  // keep receiving requests, so the live status wins when it is loaded.
+  const { data: onlineStatus } = useCachedQuery(
+    useDriverOnlineStore,
+    buildCacheKey('driver-online-status', {}),
+    {},
+  );
+  const isOnline = onlineStatus ? Boolean(onlineStatus.isOnline) : Boolean(driver?.isOnline);
+
   // Looping alert tone that rings while an offer is on screen. Stops the
   // moment the offer is cleared (accept / skip / server-side withdrawal).
   const { play: playAlert, stop: stopAlert } = useNotificationSound(OFFER_ALERT_SRC, {
@@ -284,8 +297,10 @@ const BookingOfferModal = () => {
     volume: 0.9,
   });
 
-  // Inbound offer from server → push into the store.
+  // Inbound offer from server → push into the store. Offline drivers must
+  // never see a request, so a stray broadcast is dropped on the floor.
   useSocketEvent(S2C_EVENTS.BOOKING_OFFERED, (payload) => {
+    if (!isOnline) return;
     setOffer(payload);
     showSystemNotification({
       title: 'New Ride Request',
@@ -294,10 +309,16 @@ const BookingOfferModal = () => {
     });
   });
 
-  // Fetch all pending offers on initial mount to catch any we missed while offline/reloading.
+  // Fetch all pending offers on initial mount to catch any we missed while the
+  // app was closed or reloading — but only while online, and drop whatever is
+  // on screen the moment the driver goes offline.
   useEffect(() => {
+    if (!isOnline) {
+      useDriverIncomingOfferStore.getState().clearOffer();
+      return;
+    }
     useDriverIncomingOfferStore.getState().fetchPendingOffers();
-  }, []);
+  }, [isOnline]);
 
   // Server withdrew the offer (timeout / cancellation / picked someone else).
   useSocketEvent(S2C_EVENTS.BOOKING_OFFER_WITHDRAWN, (payload) => {

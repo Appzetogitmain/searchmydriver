@@ -510,6 +510,14 @@ function FareSummaryCard({ booking }) {
         value: breakdown.dailyRateTotal,
       });
     }
+    if (Number(breakdown.distanceCharge) > 0) {
+      const km = Number(breakdown.estimatedKm || booking?.outstation?.estimatedKm) || 0;
+      const rate = Number(breakdown.perKmRate) || 0;
+      rows.push({
+        label: `Distance (${km} km${rate > 0 ? ` \u00d7 \u20B9${rate}/km` : ''})`,
+        value: breakdown.distanceCharge,
+      });
+    }
     if (Number(breakdown.foodAllowanceTotal) > 0) {
       rows.push({
         label: `Driver food \u00d7 ${breakdown.days || booking?.outstation?.days || 1}`,

@@ -33,6 +33,8 @@ import {
 import {
   releaseBookingBufferHold,
   clearPendingExtensionsOnTerminate,
+  effectiveTotalForBooking,
+  amountDueForBooking,
 } from './bookingExtension.service.js';
 import {
   debitWalletService,
@@ -232,6 +234,41 @@ export function driverEarningFromFareSnapshot(fareSnapshot) {
 }
 
 /**
+ * Driver-safe view of a booking's fare: only what the driver earns, never
+ * the customer's gross total or the platform's cut. Shared by the REST
+ * sanitizer and by every socket payload sent to a driver, so the driver
+ * app always receives one shape. Returns null when there is no fare yet.
+ */
+export function buildDriverFareSnapshot(booking) {
+  const fareSnapshot = booking?.fareSnapshot?.toObject?.() || booking?.fareSnapshot;
+  if (!fareSnapshot) return null;
+  const baseEarning = driverEarningFromFareSnapshot(fareSnapshot);
+  const waitingCharge = Number(booking.waiting?.chargeRupees) || 0;
+  return {
+    pricingId: fareSnapshot.pricingId || null,
+    driverEarning: round2(baseEarning + waitingCharge),
+    driverFareEarning: round2(baseEarning),
+    driverWaitingEarning: round2(waitingCharge),
+    offlineTip: Number(booking.offlineTip) || 0,
+    // What the customer pays in total (fare + extensions + waiting) and
+    // what is still unpaid. The driver needs these on the settlement
+    // sheet to collect cash; the breakdown and commission stay hidden.
+    customerTotal: effectiveTotalForBooking(booking),
+    customerDue: amountDueForBooking(booking),
+    // Outstation only: how many of the booked days this fare was actually
+    // billed on. A trip that ends early pays for the days used, which
+    // lowers the driver's earning too — they are owed the reason, not
+    // just the smaller number. Neither field leaks the commission.
+    billedDays: Number(fareSnapshot.breakdown?.days) || null,
+    bookedDays:
+      Number(fareSnapshot.breakdown?.bookedDays)
+      || Number(booking.outstation?.days)
+      || null,
+    currency: 'INR',
+  };
+}
+
+/**
  * Strip fields the driver is not allowed to see and rewrite the fare
  * block so the driver only ever sees their own earning — never the
  * customer's gross total or the commission cut. The mutation is on a
@@ -242,7 +279,9 @@ export function driverEarningFromFareSnapshot(fareSnapshot) {
  */
 export function sanitizeBookingForDriver(booking) {
   if (!booking) return booking;
-  const obj = booking;
+  // A live Mongoose doc would cast the driver-safe fare back to the
+  // customer fare schema (dropping `driverEarning`), so work on a POJO.
+  const obj = typeof booking.toObject === 'function' ? booking.toObject() : booking;
   if (obj.rideStartOtp) {
     obj.otpRequired = !obj.rideStartOtp.verifiedAt;
     obj.rideStartOtp = {
@@ -257,6 +296,8 @@ export function sanitizeBookingForDriver(booking) {
   if (obj.paymentMethod === 'cash') {
     obj.cashDueRupees = Number(obj.fareSnapshot?.total || 0);
   }
+  // Built before `payment` is deleted below: `customerDue` reads the ledger.
+  const driverFareSnapshot = obj.fareSnapshot ? buildDriverFareSnapshot(obj) : null;
   if ('paymentMode' in obj) delete obj.paymentMode;
   if ('paymentStatus' in obj) delete obj.paymentStatus;
   if ('payment' in obj) delete obj.payment;
@@ -269,17 +310,7 @@ export function sanitizeBookingForDriver(booking) {
   // the per-trip line on the driver's earnings/recent-payouts feed
   // disagree with what actually landed in their wallet.
   if (obj.fareSnapshot) {
-    const baseEarning = driverEarningFromFareSnapshot(obj.fareSnapshot);
-    const waitingCharge = Number(obj.waiting?.chargeRupees) || 0;
-    const driverEarning = round2(baseEarning + waitingCharge);
-    obj.fareSnapshot = {
-      pricingId: obj.fareSnapshot.pricingId || null,
-      driverEarning,
-      driverFareEarning: round2(baseEarning),
-      driverWaitingEarning: round2(waitingCharge),
-      offlineTip: Number(obj.offlineTip) || 0,
-      currency: 'INR',
-    };
+    obj.fareSnapshot = driverFareSnapshot;
   }
 
   // Strip customer-pricing fields off each extension subdoc and surface
@@ -738,6 +769,21 @@ export function computeOutstationDuration(pickupAt, expectedReturnAt) {
 }
 
 /**
+ * One-way outstation duration from route travel minutes.
+ * Every 24-hour block (1440 min) counts as 1 day, rounded up:
+ *   e.g. 300 min -> 1 day, 0 nights
+ *   e.g. 1807 min -> 2 days, 1 night
+ *
+ * Falls back to `{ days: 1, nights: 0 }` when missing/non-positive.
+ */
+export function computeOutstationOneWayDuration(durationMinutes) {
+  const mins = Number(durationMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return { days: 1, nights: 0 };
+  const days = Math.max(1, Math.ceil(mins / 1440));
+  return { days, nights: Math.max(0, days - 1) };
+}
+
+/**
  * Compute the start + end Date for a booking-create payload. Used by
  * the per-car overlap check so we can compare windows across booking
  * types (instant vs scheduled hourly, outstation, etc.) without each
@@ -960,9 +1006,24 @@ export async function createBookingService(userId, body) {
     serviceType === SERVICE_TYPES.OUTSTATION
       ? new Date(outstation?.expectedReturnAt || outstation?.endDate)
       : null;
+  const isOneWayOutstation =
+    serviceType === SERVICE_TYPES.OUTSTATION &&
+    outstation?.tripType === 'one_way';
+  const oneWayDurationMinutes = isOneWayOutstation
+    ? Number(outstation?.estimatedDurationMinutes) ||
+      (outstationPickupAt && outstationReturnAt
+        ? Math.max(
+            0,
+            (outstationReturnAt.getTime() - outstationPickupAt.getTime()) /
+              60_000,
+          )
+        : 0)
+    : 0;
   const outstationDuration =
     serviceType === SERVICE_TYPES.OUTSTATION
-      ? computeOutstationDuration(outstationPickupAt, outstationReturnAt)
+      ? isOneWayOutstation
+        ? computeOutstationOneWayDuration(oneWayDurationMinutes)
+        : computeOutstationDuration(outstationPickupAt, outstationReturnAt)
       : null;
 
   const estimate = await estimateFareService({
@@ -1152,6 +1213,7 @@ export async function createBookingService(userId, body) {
               needsStay: outstation.needsStay ?? true,
               needsFood: outstation.needsFood ?? true,
               estimatedKm: outstation.estimatedKm || 0,
+              estimatedDurationMinutes: Number(outstation.estimatedDurationMinutes) || 0,
               tripType: outstation.tripType || 'round_trip',
             }
           : null,
@@ -1298,7 +1360,10 @@ async function settleCancelledRideFare(booking) {
   const bd = finalFare?.fareBreakdown;
   if (!bd) return 0;
 
-  const baseFare = bd.packagePrice ?? 0;
+  // Outstation breakdowns have no `packagePrice` — their base line is
+  // `dailyRateTotal`. Without the fallback the whole fare landed in
+  // `extras` and the invoice read as ₹0 base. Mirrors the trip-end paths.
+  const baseFare = bd.packagePrice ?? bd.dailyRateTotal ?? 0;
   const subtotal = bd.subtotal ?? 0;
   booking.fareSnapshot = {
     pricingId: finalFare.pricingId || booking.fareSnapshot?.pricingId || null,

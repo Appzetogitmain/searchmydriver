@@ -48,6 +48,7 @@ import {
 import { updateDriverTripStatusLive } from './driverLocation.service.js';
 import {
   settleWaitingBuffer,
+  refundFareOverpayment,
   releaseBookingBufferHold,
   clearPendingExtensionsOnTerminate,
   buildCommissionRevenueMeta,
@@ -58,6 +59,7 @@ import {
   debitWalletService,
 } from './wallet.service.js';
 import { calculateFinalTripFare } from './pricing.service.js';
+import { buildDriverFareSnapshot } from './booking.service.js';
 import { WALLET_TXN_SOURCE } from '../models/walletTransaction.model.js';
 
 /**
@@ -177,12 +179,23 @@ function buildUpdatePayload(booking, audience = 'room') {
     paymentStatus: booking.paymentStatus,
     paymentMode: booking.paymentMode,
     paymentMethod: booking.paymentMethod || null,
-    fareSnapshot: booking.fareSnapshot || null,
+    // Drivers get their own earning view, not the customer's fare: the
+    // driver app reads `fareSnapshot.driverEarning` and would show ₹0
+    // (and see the commission) if handed the raw snapshot.
+    fareSnapshot:
+      audience === 'driver'
+        ? buildDriverFareSnapshot(booking)
+        : booking.fareSnapshot || null,
     invoiceNumber: booking.invoiceNumber || null,
     driverId: driverIdValue,
     timeline: booking.timeline ? booking.timeline.toObject?.() || booking.timeline : null,
     cancellation: booking.cancellation
       ? booking.cancellation.toObject?.() || booking.cancellation
+      : null,
+    // Lets the completed-trip screens explain a fare that came in under
+    // the quote: "billed for 3 of 5 booked days", plus the wallet refund.
+    fareProration: booking.fareProration
+      ? booking.fareProration.toObject?.() || booking.fareProration
       : null,
   };
 
@@ -852,7 +865,11 @@ async function endTripAndRequestPayment(booking, { actualKm = 0, endedBy }) {
   emitToUser(booking.userId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   emitToBooking(booking._id, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   if (booking.driverId) {
-    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
+    const { paymentMode: _pm, ...driverPayload } = userPayload;
+    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, {
+      ...driverPayload,
+      fareSnapshot: buildDriverFareSnapshot(booking),
+    });
   }
   emitToAdmins(S2C_EVENTS.BOOKING_UPDATED, userPayload);
 
@@ -966,6 +983,11 @@ export async function completeTripService(driverId, bookingId, { actualKm = 0, p
   // wallet. Best-effort — wallet failure is logged inside the helper so
   // trip completion never wedges on a refund.
   await settleWaitingBuffer(booking);
+
+  // Credit back the prepaid days the trip never used (outstation finishing
+  // early). Runs after the waiting settlement so the effective total it
+  // compares against is final. Idempotent and best-effort.
+  await refundFareOverpayment(booking);
 
   // Sweep any mid-flow extension intents (OTP unverified / unpaid).
   // The customer no longer has the ride active, so a stale row would

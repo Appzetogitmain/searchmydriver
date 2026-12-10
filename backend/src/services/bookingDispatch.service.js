@@ -778,9 +778,16 @@ export async function acceptBookingService(bookingId, driverId) {
 
 
   const driver = await Driver.findById(driverId)
-    .select('city homeZone approvalStatus wallet.balance')
+    .select('city homeZone approvalStatus wallet.balance isOnline')
     .lean();
   if (!driver) return { ok: false, reason: 'driver_not_found' };
+  if (!driver.isOnline) {
+    return {
+      ok: false,
+      reason: 'driver_offline',
+      message: 'You are offline. Go online to accept ride requests.',
+    };
+  }
   if (driver.approvalStatus === 'suspended') {
     return { ok: false, reason: 'driver_suspended' };
   }
@@ -1139,9 +1146,43 @@ export async function withdrawCurrentOfferService(bookingId, reason = 'cancelled
   notifyWaveWithdrawn(pending, bookingId, reason);
 }
 
+/**
+ * Pull a driver out of every live wave, whatever the booking type, and tell
+ * their app to drop the cards. Called when the driver goes offline: an
+ * offline driver must not be able to see or accept a request, and without
+ * this their open offer modal would stay on screen (and remain acceptable)
+ * until the next wave refresh.
+ */
+export async function withdrawDriverAllOffersService(driverId, reason = 'driver_offline') {
+  const bookings = await Booking.find({
+    status: { $in: [BOOKING_STATUS.SEARCHING, BOOKING_STATUS.PENDING_ASSIGNMENT] },
+    'dispatch.pendingOfferIds': driverId,
+  }).select('_id dispatch');
+
+  for (const booking of bookings) {
+    const offer = (booking.dispatch?.offers || []).find(
+      (o) => String(o.driverId) === String(driverId) && o.response == null,
+    );
+    if (offer) {
+      offer.response = DISPATCH_RESPONSE.CANCELLED;
+      offer.respondedAt = new Date();
+    }
+    booking.dispatch.pendingOfferIds = (booking.dispatch.pendingOfferIds || []).filter(
+      (id) => String(id) !== String(driverId),
+    );
+    if (booking.dispatch.pendingOfferIds.length === 0) {
+      booking.dispatch.currentExpiresAt = null;
+    }
+    await booking.save();
+    notifyWaveWithdrawn([driverId], booking._id, reason);
+  }
+}
+
 export async function getDriverPendingOffersService(driverId) {
   const driver = await Driver.findById(driverId).lean();
   if (!driver) return [];
+  // Offline drivers get no requests at all.
+  if (!driver.isOnline) return [];
 
   const activeBookings = await Booking.find({
     status: { $in: [BOOKING_STATUS.SEARCHING, BOOKING_STATUS.PENDING_ASSIGNMENT] },

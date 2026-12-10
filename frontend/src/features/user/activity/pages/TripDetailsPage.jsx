@@ -811,19 +811,37 @@ function FareCard({
   if (isOutstation) {
     const days = Number(breakdown?.days) || booking?.outstation?.days || 0;
     const nights = Number(breakdown?.nights) || booking?.outstation?.nights || 0;
+    // A trip that wrapped up early is billed on the days actually used,
+    // so spell out both numbers rather than silently showing a smaller
+    // multiplier than the one the customer agreed to at booking.
+    const bookedDays =
+      Number(breakdown?.bookedDays) || Number(booking?.outstation?.days) || 0;
+    const prorated = bookedDays > 0 && days > 0 && days < bookedDays;
+    const dayLabel = prorated ? `${days} of ${bookedDays} days` : `${days}`;
     const daily = Number(breakdown?.dailyRateTotal) || 0;
     const food = Number(breakdown?.foodAllowanceTotal) || 0;
     const stay = Number(breakdown?.stayAllowanceTotal) || 0;
     const legacy = Number(breakdown?.legacyAllowanceTotal) || 0;
     if (daily > 0) {
       lines.push({
-        label: days > 0 ? `Daily rate \u00d7 ${days}` : 'Daily rate',
+        label: days > 0 ? `Daily rate \u00d7 ${dayLabel}` : 'Daily rate',
         value: daily,
+      });
+    }
+    const distanceCharge = Number(breakdown?.distanceCharge) || 0;
+    if (distanceCharge > 0) {
+      const km = Number(breakdown?.estimatedKm || booking?.outstation?.estimatedKm) || 0;
+      const rate = Number(breakdown?.perKmRate) || 0;
+      lines.push({
+        label: km
+          ? `Distance (${km} km${rate > 0 ? ` \u00d7 \u20B9${rate}/km` : ''})`
+          : 'Distance charge',
+        value: distanceCharge,
       });
     }
     if (food > 0) {
       lines.push({
-        label: days > 0 ? `Driver food \u00d7 ${days}` : 'Driver food',
+        label: days > 0 ? `Driver food \u00d7 ${dayLabel}` : 'Driver food',
         value: food,
       });
     }
@@ -900,6 +918,23 @@ function FareCard({
       value: ext.fareDelta,
     });
   });
+  // Prepaid days the trip never used, credited back to the wallet at
+  // completion (see `refundFareOverpayment` on the server).
+  const earlyFinishRefund = Number(booking?.fareProration?.refundRupees) || 0;
+  if (earlyFinishRefund > 0) {
+    const billed = Number(booking?.fareProration?.billedDays) || 0;
+    const booked = Number(booking?.fareProration?.bookedDays) || 0;
+    lines.push({
+      label:
+        billed > 0 && booked > 0
+          ? `Unused days refunded (used ${billed} of ${booked})`
+          : 'Unused days refunded',
+      value: earlyFinishRefund,
+      muted: true,
+      refund: true,
+    });
+  }
+
   const bufferRefund = Number(waiting?.bufferRefundRupees) || 0;
   // Surface any waiting-buffer money we sent back to the wallet as
   // its own muted row so the customer can reconcile it against their

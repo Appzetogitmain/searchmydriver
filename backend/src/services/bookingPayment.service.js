@@ -33,6 +33,7 @@ import {
   PLATFORM_REVENUE_SOURCE,
 } from './platformRevenue.service.js';
 import { debitWalletService } from './wallet.service.js';
+import { buildDriverFareSnapshot } from './booking.service.js';
 import { WALLET_TXN_SOURCE } from '../models/walletTransaction.model.js';
 
 /**
@@ -329,7 +330,11 @@ export async function applyCapturedBookingPayment(
   emitToUser(booking.userId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   emitToBooking(booking._id, S2C_EVENTS.BOOKING_UPDATED, roomPayload);
   if (booking.driverId) {
-    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, roomPayload);
+    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, {
+      ...roomPayload,
+      paymentMode: undefined,
+      fareSnapshot: buildDriverFareSnapshot(booking),
+    });
     notifyDriverPaymentReceived(booking, 'online');
   }
   emitToAdmins(S2C_EVENTS.BOOKING_UPDATED, userPayload);
@@ -391,7 +396,11 @@ export async function payBookingWithWalletService(userId, bookingId) {
   emitToUser(booking.userId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   emitToBooking(booking._id, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   if (booking.driverId) {
-    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
+    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, {
+      ...userPayload,
+      paymentMode: undefined,
+      fareSnapshot: buildDriverFareSnapshot(booking),
+    });
     notifyDriverPaymentReceived(booking, 'wallet');
   }
   emitToAdmins(S2C_EVENTS.BOOKING_UPDATED, userPayload);
@@ -426,7 +435,11 @@ export async function payBookingWithCashService(userId, bookingId) {
   emitToUser(booking.userId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   emitToBooking(booking._id, S2C_EVENTS.BOOKING_UPDATED, userPayload);
   if (booking.driverId) {
-    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, userPayload);
+    emitToDriver(booking.driverId, S2C_EVENTS.BOOKING_UPDATED, {
+      ...userPayload,
+      paymentMode: undefined,
+      fareSnapshot: buildDriverFareSnapshot(booking),
+    });
     notifyDriverPaymentReceived(booking, 'cash');
   }
 

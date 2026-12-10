@@ -73,15 +73,20 @@ if (messagingSenderId && apiKey && projectId) {
 
       const data = payload.data || {};
       const notificationTitle = data.title || 'SearchMyDriver';
+      // An incoming call gets its own tag so other notifications for the same
+      // booking can't replace it, and it stays up for the whole 40s ring.
+      const isCall = data.type === 'INCOMING_CALL';
       const notificationOptions = {
         body: data.body || '',
         icon: '/favicon.png',
         data,
-        ...(data.notificationId
-          ? { tag: `notif-${data.notificationId}` }
-          : data.bookingId
-            ? { tag: `booking-${data.bookingId}`, renotify: true }
-            : {}),
+        ...(isCall && data.callId
+          ? { tag: `call-${data.callId}`, renotify: true, requireInteraction: true }
+          : data.notificationId
+            ? { tag: `notif-${data.notificationId}` }
+            : data.bookingId
+              ? { tag: `booking-${data.bookingId}`, renotify: true }
+              : {}),
       };
 
       self.registration.showNotification(notificationTitle, notificationOptions);

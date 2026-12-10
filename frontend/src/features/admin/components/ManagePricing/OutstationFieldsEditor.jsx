@@ -45,7 +45,7 @@ const OutstationFieldsEditor = ({ outstation, onChange }) => {
           </span>
         </h4>
         <p className="text-xs text-slate-500">
-          Fare = daily rate × days + food allowance × days + stay
+          Fare = daily rate × days + distance rate × km + food allowance × days + stay
           allowance × nights. Food and stay allowances are waived when
           the customer agrees to arrange the driver&rsquo;s meals and
           accommodation themselves. Service charge and GST are added on
@@ -61,7 +61,16 @@ const OutstationFieldsEditor = ({ outstation, onChange }) => {
           min={0}
           value={o.dailyRate ?? 0}
           onChange={(e) => update({ dailyRate: Number(e.target.value) })}
-          helper="Flat ₹ billed for every calendar day of the round trip."
+          helper="Flat ₹ billed for every calendar day of the trip."
+        />
+        <Input
+          label="Distance rate (₹/km)"
+          type="number"
+          min={0}
+          step="0.5"
+          value={o.perKmRate ?? 0}
+          onChange={(e) => update({ perKmRate: Number(e.target.value) })}
+          helper="Charged per km alongside the daily driver rate (e.g. ₹5/km)."
         />
         <Input
           label="Food allowance (₹/day)"
@@ -83,7 +92,6 @@ const OutstationFieldsEditor = ({ outstation, onChange }) => {
           }
           helper="Charged for every overnight halt (= days − 1). Waived when the customer hosts the driver."
         />
-        <div />
         <div className="grid grid-cols-2 gap-3 md:col-span-2">
           <Input
             label="Min days"

@@ -176,6 +176,24 @@ export async function sendFcmNotification(token, payload) {
   if (!token) return { success: false, error: 'Token is missing' };
 
   try {
+    // An incoming call is not an ordinary booking notification: it must have
+    // its own tag (sharing `booking-{id}` let any other notification for the
+    // same trip replace the ringing one, and vice versa), it must not
+    // auto-dismiss while the call is still ringing, and it must expire with
+    // the call instead of arriving minutes later for a call that is long over.
+    const isCall = payload.data?.type === 'INCOMING_CALL';
+    const callId = payload.data?.callId;
+    const tag = isCall && callId
+      ? `call-${callId}`
+      : payload.data?.notificationId
+        ? `notif-${payload.data.notificationId}`
+        : payload.data?.bookingId
+          ? `booking-${payload.data.bookingId}`
+          : null;
+    // The server stops ringing after RING_TIMEOUT_MS (40s); a few seconds of
+    // slack covers delivery.
+    const CALL_TTL_SECONDS = 45;
+
     const response = await admin.messaging().send({
       token,
       notification: {
@@ -189,33 +207,37 @@ export async function sendFcmNotification(token, payload) {
       // and shows in the notification bar even when the app is killed.
       android: {
         priority: 'high',
+        ...(isCall ? { ttl: CALL_TTL_SECONDS * 1000 } : {}),
         notification: {
           sound: 'default',
           defaultVibrateTimings: true,
-          ...(payload.data?.notificationId
-            ? { tag: `notif-${payload.data.notificationId}` }
-            : payload.data?.bookingId
-              ? { tag: `booking-${payload.data.bookingId}` }
-              : {}),
+          ...(tag ? { tag } : {}),
+          ...(isCall ? { channelId: 'calls', visibility: 'public' } : {}),
         },
       },
       apns: {
-        headers: { 'apns-priority': '10' },
+        headers: {
+          'apns-priority': '10',
+          ...(isCall
+            ? { 'apns-expiration': String(Math.floor(Date.now() / 1000) + CALL_TTL_SECONDS) }
+            : {}),
+        },
         payload: { aps: { sound: 'default' } },
       },
       webpush: {
         headers: {
           Urgency: 'high',
+          ...(isCall ? { TTL: String(CALL_TTL_SECONDS) } : {}),
         },
         notification: {
           icon: '/favicon.png',
           // Same tag as the in-app copy of this notification, so the phone
           // never shows it twice.
-          ...(payload.data?.notificationId
-            ? { tag: `notif-${payload.data.notificationId}` }
-            : payload.data?.bookingId
-              ? { tag: `booking-${payload.data.bookingId}`, renotify: true }
-              : {}),
+          // `notif-*` is the in-app copy's own tag: replacing it must stay
+          // silent, where a booking update or a call should re-alert.
+          ...(tag ? { tag, ...(payload.data?.notificationId ? {} : { renotify: true }) } : {}),
+          // Chrome hides a notification after ~20s; the call rings for 40.
+          ...(isCall ? { requireInteraction: true } : {}),
         }
       }
     });

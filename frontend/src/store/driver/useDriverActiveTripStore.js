@@ -106,7 +106,10 @@ const useDriverActiveTripStore = create((set, get) => ({
     if (patch.paymentMethod) {
       merged.paymentMethod = patch.paymentMethod;
     }
-    if (patch.fareSnapshot) {
+    // Only accept the driver-shaped snapshot (has `driverEarning`). The
+    // booking-room broadcast is shared with the customer and carries the
+    // raw customer fare; taking it would blank "Your earning" to ₹0.
+    if (patch.fareSnapshot && typeof patch.fareSnapshot.driverEarning === 'number') {
       merged.fareSnapshot = patch.fareSnapshot;
     }
     if (patch.rating) {

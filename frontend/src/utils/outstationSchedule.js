@@ -35,6 +35,42 @@ export function computeOutstationDuration(pickupAt, expectedReturnAt) {
 }
 
 /**
+ * One-way outstation duration derived from the Google Directions route
+ * travel time in minutes. Every 24-hour block (1440 min) counts as 1 day,
+ * rounded up (e.g. 1807 min -> 2 days, 1 night).
+ *
+ * Falls back to `{ days: 1, nights: 0 }` when minutes are missing or <= 0.
+ */
+export function computeOutstationOneWayDuration(routeMinutes) {
+  const mins = Number(routeMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return { days: 1, nights: 0 };
+  const days = Math.max(1, Math.ceil(mins / 1440));
+  return { days, nights: Math.max(0, days - 1) };
+}
+
+/**
+ * Format route travel minutes into a readable label with days/hours/minutes.
+ *   - < 60 min:    "45 min"
+ *   - < 1440 min:  "5h 30m"
+ *   - >= 1440 min: "1d 6h 7m"
+ */
+export function formatRouteDuration(minutes) {
+  const mins = Number(minutes);
+  if (!Number.isFinite(mins) || mins < 0) return '';
+  const total = Math.round(mins);
+  if (total < 60) return `${total} min`;
+  const days = Math.floor(total / 1440);
+  const rem = total % 1440;
+  const hours = Math.floor(rem / 60);
+  const m = rem % 60;
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (m > 0) parts.push(`${m}m`);
+  return parts.join(' ');
+}
+
+/**
  * Pad a number with a leading zero — used to build values accepted
  * by `<input type="datetime-local">` (YYYY-MM-DDTHH:mm).
  */
