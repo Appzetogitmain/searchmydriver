@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../../../../utils/api';
@@ -53,6 +53,7 @@ import { formatDistance, haversineMeters } from '../../../../utils/geo';
 import { previewDriverCancellation } from '../../../user/booking/utils/cancellationPreview';
 import TripChatModal from '../../../../components/TripChatModal';
 import { placeCall } from '../../../../utils/placeCall';
+import MicPermissionBanner from '../../../../components/MicPermissionBanner';
 
 /**
  * Driver-side counterpart of `DriverAssignedPage` — one screen that adapts
@@ -267,11 +268,9 @@ const DriverActiveTripPage = () => {
   // Auto-dismiss expired banners so a stale OTP doesn't linger.
   useEffect(() => {
     if (!extensionOtpBanner?.expiresAt) return undefined;
-    const ms = extensionOtpBanner.expiresAt - Date.now();
-    if (ms <= 0) {
-      setExtensionOtpBanner(null);
-      return undefined;
-    }
+    // A banner that is already expired is dropped on the next tick rather
+    // than during this effect, which would cascade an extra render.
+    const ms = Math.max(0, extensionOtpBanner.expiresAt - Date.now());
     const t = setTimeout(() => setExtensionOtpBanner(null), ms);
     return () => clearTimeout(t);
   }, [extensionOtpBanner?.expiresAt]);
@@ -293,18 +292,16 @@ const DriverActiveTripPage = () => {
   const isCashBooking = booking?.paymentMethod === 'cash';
   const cashDueRupees = Number(booking?.cashDueRupees || 0);
 
-  const [lastStatus, setLastStatus] = useState(booking?.status || null);
+  // Previous status, for detecting transitions. A ref, not state: nothing
+  // renders it, and keeping it in state meant setting state from an effect.
+  const lastStatusRef = useRef(booking?.status || null);
 
   useEffect(() => {
-    if (booking?.status && !lastStatus) {
-      setLastStatus(booking.status);
-    }
-  }, [booking?.status, lastStatus]);
-
-  useEffect(() => {
-    if (!status || !lastStatus) return;
-    if (status !== lastStatus) {
-      setLastStatus(status);
+    if (!status) return;
+    const previous = lastStatusRef.current;
+    lastStatusRef.current = status;
+    // First status we have seen: nothing to compare against yet.
+    if (previous && status !== previous) {
       if (status === BOOKING_STATUS.COMPLETED) {
         toast.success('Trip completed');
         // Route to the post-trip rating screen rather than the dashboard
@@ -341,7 +338,7 @@ const DriverActiveTripPage = () => {
         navigate('/driver/home', { replace: true });
       }
     }
-  }, [status, lastStatus, cancellationReason, clear, clearOfferStoreActive, navigate]);
+  }, [status, cancellationReason, clear, clearOfferStoreActive, navigate]);
 
   const [otpOpen, setOtpOpen] = useState(false);
   const [fullscreenMapOpen, setFullscreenMapOpen] = useState(false);
@@ -365,7 +362,6 @@ const DriverActiveTripPage = () => {
     }
   }, [status, tripEndedAt, tripEndedBy]);
   const [collectCashConfirmOpen, setCollectCashConfirmOpen] = useState(false);
-  const [completeConfirmOpen, setCompleteConfirmOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
@@ -439,10 +435,12 @@ const DriverActiveTripPage = () => {
   // window actually expired.
   // The same heartbeat doubles as the source-of-truth re-render trigger
   // for the scheduled "Start to pickup" countdown below.
-  const [, setHeartbeat] = useState(0);
+  // Holding the clock in state (rather than reading Date.now() while
+  // rendering) keeps render pure and still re-renders once a second.
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!booking) return undefined;
-    const id = setInterval(() => setHeartbeat((n) => n + 1), 1000);
+    if (!booking?._id) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, [booking?._id]);
 
@@ -466,7 +464,7 @@ const DriverActiveTripPage = () => {
     : NaN;
   const enRouteUnlockMinutes = SCHEDULED_BOOKING.RIDE_BUFFER_MINUTES;
   const minutesUntilPickup = Number.isFinite(scheduledStartMs)
-    ? Math.ceil((scheduledStartMs - Date.now()) / 60_000)
+    ? Math.ceil((scheduledStartMs - now) / 60_000)
     : null;
   // The gate fires whenever pickup is meaningfully in the future, on
   // every pre-trip status (DRIVER_ASSIGNED → ARRIVED). Once the trip
@@ -476,10 +474,11 @@ const DriverActiveTripPage = () => {
     status === BOOKING_STATUS.DRIVER_ASSIGNED ||
     status === BOOKING_STATUS.EN_ROUTE ||
     status === BOOKING_STATUS.ARRIVED;
-  const enRouteTooEarly =
+  const enRouteTooEarly = Boolean(
     isPreTrip &&
     Number.isFinite(scheduledStartMs) &&
-    minutesUntilPickup > enRouteUnlockMinutes;
+    minutesUntilPickup > enRouteUnlockMinutes,
+  );
 
   const handleAdvance = useCallback(async () => {
     if (!config?.cta) return;
@@ -562,15 +561,6 @@ const DriverActiveTripPage = () => {
   // function) so the wall-clock heartbeat above drives the copy.
   const cancelPreview = previewDriverCancellation(booking);
 
-  const handleCompleteConfirm = useCallback(async () => {
-    setCompleteConfirmOpen(false);
-    try {
-      await useDriverActiveTripStore.getState().completeTrip();
-    } catch (err) {
-      toast.error(err?.response?.data?.message || err?.message || 'Could not complete trip');
-    }
-  }, []);
-
   const handleCancelConfirm = useCallback(async () => {
     setCancelling(true);
     const penalty = Number(cancelPreview.driverPenalty) || 0;
@@ -651,6 +641,16 @@ const DriverActiveTripPage = () => {
   // the backend. This is intentional: the driver sees what they make,
   // not what the customer pays.
   const driverEarning = booking.fareSnapshot?.driverEarning || 0;
+  // An outstation trip that wraps up before its booked days are over is
+  // billed — and paid — on the days actually used. Say so next to the
+  // earning so a smaller number than the offer isn't a mystery.
+  const earlyFinishDays = (() => {
+    const billed = Number(booking.fareSnapshot?.billedDays) || 0;
+    const booked = Number(booking.fareSnapshot?.bookedDays) || 0;
+    if (!booking.timeline?.tripEndedAt) return null;
+    if (billed <= 0 || booked <= 0 || billed >= booked) return null;
+    return { billed, booked };
+  })();
   const offlineTip = booking.fareSnapshot?.offlineTip || 0;
   // What the customer pays / still owes, for the settlement sheet.
   const settlementTotal = Number(booking.fareSnapshot?.customerTotal) || 0;
@@ -676,7 +676,6 @@ const DriverActiveTripPage = () => {
   const isScheduled =
     booking.bookingType === BOOKING_TYPE.SCHEDULED ||
     booking.bookingType === BOOKING_TYPE.OUTSTATION;
-  const isOutstationBooking = booking.bookingType === BOOKING_TYPE.OUTSTATION;
   const scheduledStartAt =
     booking.hourly?.scheduledStartAt ||
     booking.outstation?.pickupAt ||
@@ -767,6 +766,9 @@ const DriverActiveTripPage = () => {
       </div>
 
       <div className="flex-1 p-4 space-y-4">
+        {/* Only visible when the mic is blocked / not yet granted. */}
+        <MicPermissionBanner />
+
         {/* Live map: driver + pickup/dropoff, emphasising the pickup pin */}
         {showMap && (
           <div className="relative">
@@ -964,6 +966,12 @@ const DriverActiveTripPage = () => {
                 {offlineTip > 0 && (
                   <p className="text-[11px] font-bold text-emerald-700 mt-0.5">
                     + {'\u20B9'}{offlineTip} extra offline tip
+                  </p>
+                )}
+                {earlyFinishDays && (
+                  <p className="text-[11px] text-text-muted mt-0.5">
+                    Billed for {earlyFinishDays.billed} of{' '}
+                    {earlyFinishDays.booked} booked days — the trip ended early
                   </p>
                 )}
               </div>

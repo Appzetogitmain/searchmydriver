@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Phone, MessageSquare, Footprints, Bike, Car, Loader2 } from 'lucide-react';
 import Card from '../../../../components/Card';
@@ -10,6 +10,7 @@ import { useGeolocation } from '../../../../hooks/useGeolocation';
 import { formatDistance, estimateEtaMinutes, haversineMeters } from '../../../../utils/geo';
 import { placeCall } from '../../../../utils/placeCall';
 import DriverChatSheet from '../components/DriverChatSheet';
+import MicPermissionBanner from '../../../../components/MicPermissionBanner';
 
 /**
  * Driver-side "navigate to customer" screen — replaces the static mock
@@ -93,6 +94,7 @@ const NavigateToCustomerPage = () => {
               </p>
             </div>
           </div>
+          <MicPermissionBanner className="mb-3" />
           <div className="flex gap-3 mb-4">
             <Button
               variant="secondary"

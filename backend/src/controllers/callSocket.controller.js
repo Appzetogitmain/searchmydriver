@@ -31,6 +31,19 @@ const DISCONNECT_GRACE_MS = 15_000;
 /** Caller ICE candidates kept for a callee who fetches the call late. */
 const MAX_BUFFERED_CANDIDATES = 60;
 const CALL_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** Max SDP we will relay, so a bad client can't flood the other side. */
+const MAX_SDP_BYTES = 64 * 1024;
+
+/**
+ * Calls are the one feature where a silent failure is invisible to us and
+ * very visible to the customer, so every step is logged unconditionally.
+ */
+function log(event, fields = {}) {
+  const parts = Object.entries(fields)
+    .filter(([, v]) => v !== undefined && v !== null)
+    .map(([k, v]) => `${k}=${v}`);
+  console.log(`[call] ${event} ${parts.join(' ')}`.trimEnd());
+}
 
 /** callId → call record */
 const calls = new Map();
@@ -81,6 +94,9 @@ function callerInfo(principal) {
     type: principal.type,
     name: e.name || (principal.type === 'driver' ? 'Driver' : 'Customer'),
     photo: e.profilePicture || null,
+    // Both parties already see each other's number on an active booking; the
+    // callee needs it so a failed in-app call can fall back to the dialer.
+    phone: e.phone_no || e.phone || null,
   };
 }
 
@@ -98,6 +114,13 @@ function removeCall(callId) {
 function endCall(nsp, callId, reason, { except } = {}) {
   const call = removeCall(callId);
   if (!call) return;
+  log('end', {
+    callId,
+    booking: call.bookingId,
+    reason,
+    state: call.state,
+    ms: Date.now() - call.createdAt,
+  });
   const payload = { callId, bookingId: call.bookingId, reason };
   let target = nsp.to(roomFor(call.caller)).to(roomFor(call.callee));
   if (except) target = target.except(except);
@@ -153,6 +176,24 @@ export function buildIceServers(principal) {
   return iceServers;
 }
 
+/**
+ * STUN alone cannot traverse the carrier-grade NAT that mobile networks use,
+ * so without TURN a large share of real calls never connect. Say so loudly
+ * once at boot rather than leaving it to be discovered in the field.
+ */
+export function warnIfNoTurnConfigured() {
+  const hasTurn = Boolean((process.env.TURN_URLS || '').trim());
+  if (hasTurn) {
+    const mode = process.env.TURN_SECRET ? 'REST auth (TURN_SECRET)' : 'static credentials';
+    log('turn configured', { mode, urls: (process.env.TURN_URLS || '').split(',').length });
+    return true;
+  }
+  console.warn(
+    '[call] ⚠️  No TURN_URLS configured — in-app calls will fail for most users on mobile data. See deploy/coturn/README.md',
+  );
+  return false;
+}
+
 /* ------------------------------------------------------------------ */
 /* Handlers                                                            */
 /* ------------------------------------------------------------------ */
@@ -162,20 +203,30 @@ async function handleOffer(socket, payload, cb) {
   const nsp = socket.nsp;
   const { bookingId, callId, offer } = payload;
 
-  if (!CALL_ID_RE.test(String(callId || '')) || !offer?.sdp) {
+  if (!CALL_ID_RE.test(String(callId || '')) || !offer?.sdp || offer.sdp.length > MAX_SDP_BYTES) {
+    log('offer rejected', { from: partyKey(principal), booking: bookingId, reason: 'invalid' });
     return ack(cb, { ok: false, error: 'invalid' });
   }
-  if (calls.has(callId)) return ack(cb, { ok: false, error: 'invalid' });
+  if (calls.has(callId)) {
+    log('offer rejected', { callId, reason: 'duplicate' });
+    return ack(cb, { ok: false, error: 'invalid' });
+  }
 
   const parties = await resolveBookingParties(bookingId, principal);
-  if (!parties) return ack(cb, { ok: false, error: 'forbidden' });
+  if (!parties) {
+    log('offer rejected', { from: partyKey(principal), booking: bookingId, reason: 'forbidden' });
+    return ack(cb, { ok: false, error: 'forbidden' });
+  }
   const caller = { type: principal.type, id: principal.id };
   const callee = parties.peer;
 
   // A stale call of the caller's own (e.g. tab reload mid-ring) is replaced.
   const ownExisting = partyCalls.get(partyKey(caller));
   if (ownExisting) endCall(nsp, ownExisting, 'ended');
-  if (partyCalls.has(partyKey(callee))) return ack(cb, { ok: false, error: 'busy' });
+  if (partyCalls.has(partyKey(callee))) {
+    log('offer rejected', { callId, to: partyKey(callee), reason: 'busy' });
+    return ack(cb, { ok: false, error: 'busy' });
+  }
 
   const call = {
     callId,
@@ -205,6 +256,13 @@ async function handleOffer(socket, payload, cb) {
     caller: call.callerInfo,
   });
 
+  log('ringing', {
+    callId,
+    booking: bookingId,
+    from: partyKey(caller),
+    to: partyKey(callee),
+    calleeSockets: calleeSockets.length,
+  });
   ack(cb, { ok: true, calleeOnline: calleeSockets.length > 0 });
 
   // Push wakes a callee whose app is backgrounded or closed. Opening it
@@ -215,7 +273,7 @@ async function handleOffer(socket, payload, cb) {
     const url = callee.type === 'driver'
       ? `/driver/trip/${bookingId}`
       : `/user/book/assigned/${bookingId}`;
-    await sendPushToRecipient(
+    const pushResult = await sendPushToRecipient(
       { model: callee.type === 'driver' ? 'Driver' : 'User', id: callee.id },
       {
         title: 'Incoming Call',
@@ -223,6 +281,12 @@ async function handleOffer(socket, payload, cb) {
         data: { bookingId, callId, type: 'INCOMING_CALL', url },
       },
     );
+    log('ring push', {
+      callId,
+      to: partyKey(callee),
+      sent: pushResult?.sent ?? 0,
+      skipped: pushResult?.skipped,
+    });
   } catch (e) {
     console.error('[call] failed to send call push notification', e);
   }
@@ -234,7 +298,9 @@ function handleAnswer(socket, payload, cb) {
   if (!call || partyKey(principal) !== partyKey(call.callee) || call.state !== 'ringing') {
     return ack(cb, { ok: false, error: 'ended' });
   }
-  if (!payload.answer?.sdp) return ack(cb, { ok: false, error: 'invalid' });
+  if (!payload.answer?.sdp || payload.answer.sdp.length > MAX_SDP_BYTES) {
+    return ack(cb, { ok: false, error: 'invalid' });
+  }
 
   call.state = 'active';
   call.offer = null;
@@ -253,6 +319,43 @@ function handleAnswer(socket, payload, cb) {
     callId: call.callId,
     bookingId: call.bookingId,
     reason: 'answered_elsewhere',
+  });
+  log('answered', {
+    callId: call.callId,
+    booking: call.bookingId,
+    ringMs: Date.now() - call.createdAt,
+  });
+  ack(cb, { ok: true });
+}
+
+/**
+ * Relay a renegotiation SDP (ICE restart, or a network change mid-call) for a
+ * call that already exists. The registry is untouched: this is pure relay
+ * between two parties the server has already authorised.
+ */
+function handleRenegotiate(socket, payload, cb) {
+  const { principal } = socket.data;
+  const call = calls.get(payload.callId);
+  if (!call) return ack(cb, { ok: false, error: 'ended' });
+  const target = otherParty(call, principal);
+  if (!target) return ack(cb, { ok: false, error: 'forbidden' });
+
+  const description = payload.description;
+  const type = description?.type;
+  if (
+    !description?.sdp ||
+    description.sdp.length > MAX_SDP_BYTES ||
+    (type !== 'offer' && type !== 'answer')
+  ) {
+    return ack(cb, { ok: false, error: 'invalid' });
+  }
+
+  log('renegotiate', { callId: call.callId, from: partyKey(principal), sdp: type });
+  socket.nsp.to(roomFor(target)).emit(S2C_EVENTS.CALL_SIGNAL, {
+    type: 'renegotiate',
+    callId: call.callId,
+    bookingId: call.bookingId,
+    description,
   });
   ack(cb, { ok: true });
 }
@@ -311,6 +414,7 @@ export function attachCallSocketHandlers(socket) {
       if (!payload || typeof payload !== 'object') return ack(cb, { ok: false, error: 'invalid' });
       if (payload.type === 'offer') return await handleOffer(socket, payload, cb);
       if (payload.type === 'answer') return handleAnswer(socket, payload, cb);
+      if (payload.type === 'renegotiate') return handleRenegotiate(socket, payload, cb);
       if (payload.type === 'candidate') return handleCandidate(socket, payload);
       return ack(cb, { ok: false, error: 'invalid' });
     } catch (err) {
@@ -319,10 +423,32 @@ export function attachCallSocketHandlers(socket) {
     }
   });
 
+  // Fire-and-forget media report from a client whose call failed to connect.
+  // This is the only way to see TURN/NAT problems in production.
+  socket.on(C2S_EVENTS.CALL_DIAGNOSTICS, (payload = {}) => {
+    if (!payload || typeof payload !== 'object') return;
+    log('media diagnostics', {
+      callId: String(payload.callId || '').slice(0, 64),
+      from: partyKey(principal),
+      role: payload.role === 'caller' || payload.role === 'callee' ? payload.role : undefined,
+      state: String(payload.state || '').slice(0, 32),
+      localTypes: String(payload.localCandidateTypes || '').slice(0, 64),
+      remoteTypes: String(payload.remoteCandidateTypes || '').slice(0, 64),
+      relayTried: payload.relayTried === true ? 'yes' : 'no',
+      turn: (process.env.TURN_URLS || '').trim() ? 'configured' : 'missing',
+    });
+  });
+
   socket.on(C2S_EVENTS.CALL_REJECT, (payload = {}) => {
     const call = calls.get(payload?.callId);
     if (!call || partyKey(call.callee) !== partyKey(principal)) return;
     removeCall(call.callId);
+    log('rejected', {
+      callId: call.callId,
+      booking: call.bookingId,
+      by: partyKey(principal),
+      reason: payload.reason === 'busy' ? 'busy' : 'rejected',
+    });
     const out = { callId: call.callId, bookingId: call.bookingId, reason: payload.reason === 'busy' ? 'busy' : 'rejected' };
     socket.nsp.to(roomFor(call.caller)).emit(S2C_EVENTS.CALL_REJECTED, out);
     // Other devices of the callee stop ringing too.

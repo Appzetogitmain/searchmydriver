@@ -34,6 +34,14 @@ export const setDriverOnlineService = async (driverId, online) => {
     markDriverOfflineLive(driverId).catch((err) => {
       console.warn('[driverOnline] markDriverOfflineLive failed:', err.message);
     });
+    // Drop any ride request still open on their screen — an offline driver
+    // must not be able to accept one.
+    try {
+      const { withdrawDriverAllOffersService } = await import('./bookingDispatch.service.js');
+      await withdrawDriverAllOffersService(driverId, 'driver_offline');
+    } catch (err) {
+      console.warn('[driverOnline] withdrawDriverAllOffersService failed:', err.message);
+    }
     return { isOnline: false, canGoOnline: driver.canGoOnline };
   }
 

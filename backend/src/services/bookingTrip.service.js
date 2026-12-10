@@ -48,6 +48,7 @@ import {
 import { updateDriverTripStatusLive } from './driverLocation.service.js';
 import {
   settleWaitingBuffer,
+  refundFareOverpayment,
   releaseBookingBufferHold,
   clearPendingExtensionsOnTerminate,
   buildCommissionRevenueMeta,
@@ -190,6 +191,11 @@ function buildUpdatePayload(booking, audience = 'room') {
     timeline: booking.timeline ? booking.timeline.toObject?.() || booking.timeline : null,
     cancellation: booking.cancellation
       ? booking.cancellation.toObject?.() || booking.cancellation
+      : null,
+    // Lets the completed-trip screens explain a fare that came in under
+    // the quote: "billed for 3 of 5 booked days", plus the wallet refund.
+    fareProration: booking.fareProration
+      ? booking.fareProration.toObject?.() || booking.fareProration
       : null,
   };
 
@@ -977,6 +983,11 @@ export async function completeTripService(driverId, bookingId, { actualKm = 0, p
   // wallet. Best-effort — wallet failure is logged inside the helper so
   // trip completion never wedges on a refund.
   await settleWaitingBuffer(booking);
+
+  // Credit back the prepaid days the trip never used (outstation finishing
+  // early). Runs after the waiting settlement so the effective total it
+  // compares against is final. Idempotent and best-effort.
+  await refundFareOverpayment(booking);
 
   // Sweep any mid-flow extension intents (OTP unverified / unpaid).
   // The customer no longer has the ride active, so a stale row would

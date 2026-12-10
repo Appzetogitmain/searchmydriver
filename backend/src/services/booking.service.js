@@ -255,6 +255,15 @@ export function buildDriverFareSnapshot(booking) {
     // sheet to collect cash; the breakdown and commission stay hidden.
     customerTotal: effectiveTotalForBooking(booking),
     customerDue: amountDueForBooking(booking),
+    // Outstation only: how many of the booked days this fare was actually
+    // billed on. A trip that ends early pays for the days used, which
+    // lowers the driver's earning too — they are owed the reason, not
+    // just the smaller number. Neither field leaks the commission.
+    billedDays: Number(fareSnapshot.breakdown?.days) || null,
+    bookedDays:
+      Number(fareSnapshot.breakdown?.bookedDays)
+      || Number(booking.outstation?.days)
+      || null,
     currency: 'INR',
   };
 }
@@ -1351,7 +1360,10 @@ async function settleCancelledRideFare(booking) {
   const bd = finalFare?.fareBreakdown;
   if (!bd) return 0;
 
-  const baseFare = bd.packagePrice ?? 0;
+  // Outstation breakdowns have no `packagePrice` — their base line is
+  // `dailyRateTotal`. Without the fallback the whole fare landed in
+  // `extras` and the invoice read as ₹0 base. Mirrors the trip-end paths.
+  const baseFare = bd.packagePrice ?? bd.dailyRateTotal ?? 0;
   const subtotal = bd.subtotal ?? 0;
   booking.fareSnapshot = {
     pricingId: finalFare.pricingId || booking.fareSnapshot?.pricingId || null,

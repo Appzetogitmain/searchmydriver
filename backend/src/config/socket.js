@@ -16,7 +16,7 @@ import {
   SOCKET_ROOM_PREFIX,
 } from '../constants/socketEvents.js';
 import { attachDriverSocketHandlers } from '../controllers/driverSocket.controller.js';
-import { attachCallSocketHandlers, canAccessBooking } from '../controllers/callSocket.controller.js';
+import { attachCallSocketHandlers, canAccessBooking, warnIfNoTurnConfigured } from '../controllers/callSocket.controller.js';
 
 /**
  * Socket.IO server bootstrap.
@@ -273,6 +273,9 @@ export function initializeSocket(httpServer) {
       socket.disconnect(true);
     }
   });
+
+  // Surfaces a missing TURN config at boot instead of at call time.
+  warnIfNoTurnConfigured();
 
   console.log('✅ Socket.IO initialized');
   return ioInstance;

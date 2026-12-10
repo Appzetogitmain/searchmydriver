@@ -350,6 +350,91 @@ export async function settleWaitingBuffer(booking) {
 }
 
 /**
+ * Refund the slice of a prepaid fare the customer never used.
+ *
+ * Outstation bookings are debited from the wallet in full at creation
+ * (`payment.amountPaidRupees`). When a trip finishes early,
+ * `calculateFinalTripFare` has already rebuilt `fareSnapshot` on the days
+ * actually used, so the ledger is now holding more than the booking is
+ * worth. `amountDueForBooking` floors at zero and would silently keep the
+ * difference; this credits it back instead.
+ *
+ * Idempotent via `fareProration.settledAt` — a retried completion must
+ * not refund twice. Best-effort: a wallet failure logs and leaves
+ * `settledAt` unset so the booking stays reconcilable, but never wedges
+ * trip completion.
+ *
+ * Cash / razorpay bookings prepay nothing, so `amountPaidRupees` is 0, the
+ * overpayment is ≤ 0 and this is a no-op — the driver simply collects the
+ * lower recomputed total.
+ *
+ * Mutates `booking` in place; the caller saves. Returns the rupees refunded.
+ */
+export async function refundFareOverpayment(booking) {
+  if (!booking) return 0;
+  if (booking.fareProration?.settledAt) return 0;
+
+  const paid = Number(booking.payment?.amountPaidRupees) || 0;
+  const effective = effectiveTotalForBooking(booking);
+  const overpaid = round2(paid - effective);
+
+  const bd = booking.fareSnapshot?.breakdown || {};
+  const billedDays = Number(bd.days) || 0;
+  const bookedDays = Number(bd.bookedDays) || Number(booking.outstation?.days) || 0;
+
+  if (overpaid <= 0) {
+    // Nothing owed back, but still stamp what the trip was billed for so
+    // the invoice screens and admin audit can explain the fare.
+    if (billedDays > 0) {
+      booking.fareProration = {
+        ...(booking.fareProration?.toObject?.() || booking.fareProration || {}),
+        bookedDays,
+        billedDays,
+        refundRupees: 0,
+        settledAt: new Date(),
+      };
+    }
+    return 0;
+  }
+
+  let tx = null;
+  try {
+    tx = await creditWalletService({
+      userId: booking.userId,
+      amount: overpaid,
+      source: WALLET_TXN_SOURCE.BOOKING_REFUND,
+      description:
+        `Refund — booking ${booking.bookingNumber || ''} billed for ` +
+        `${billedDays} of ${bookedDays} booked day${bookedDays === 1 ? '' : 's'}`,
+      refType: 'Booking',
+      refId: String(booking._id),
+    });
+  } catch (err) {
+    console.warn(
+      '[booking] early-finish fare refund failed for booking',
+      String(booking._id),
+      err?.message,
+    );
+    return 0;
+  }
+
+  // Keep the ledger invariant `amountPaidRupees <= effectiveTotal` so a
+  // later extension or waiting settlement computes its delta correctly.
+  booking.payment = booking.payment?.toObject?.() || booking.payment || {};
+  booking.payment.amountPaidRupees = round2(Math.max(0, paid - overpaid));
+
+  booking.fareProration = {
+    bookedDays,
+    billedDays,
+    refundRupees: overpaid,
+    refundTxId: tx?._id || null,
+    settledAt: new Date(),
+  };
+
+  return overpaid;
+}
+
+/**
  * Credit `driverEarning` (= subtotal × (1 − commission%) on the daily
  * rate, untouched on the food/stay allowance) to the driver's wallet
  * at trip completion and write two `Payment` ledger rows so the

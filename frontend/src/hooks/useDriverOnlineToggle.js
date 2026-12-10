@@ -3,6 +3,8 @@ import api from '../utils/api';
 import useDriverAuthStore from '../store/useDriverAuthStore';
 import { useDriverOnlineStore } from '../store/driver/useDriverOnlineStore';
 import { useDriverKitActiveStore } from '../store/driver/useDriverKitStore';
+import { useDriverEligibleRequestsQueryStore } from '../store/driver/useDriverTripRequestsStore';
+import useDriverIncomingOfferStore from '../store/driver/useDriverIncomingOfferStore';
 
 export function useDriverOnlineToggle() {
   const updateDriver = useDriverAuthStore((s) => s.updateDriver);
@@ -24,6 +26,13 @@ export function useDriverOnlineToggle() {
         const data = res.data?.data;
         updateDriver({ isOnline: data.isOnline, canGoOnline: data.canGoOnline });
         useDriverOnlineStore.getState().invalidate('driver-online-status');
+        // Going offline must take effect immediately: drop any offer card on
+        // screen and the cached request list, which the server now returns
+        // empty.
+        if (!data.isOnline) {
+          useDriverIncomingOfferStore.getState().clearOffer();
+        }
+        useDriverEligibleRequestsQueryStore.getState().invalidate();
         return { success: true, data };
       } catch (err) {
         const payload = err.response?.data;

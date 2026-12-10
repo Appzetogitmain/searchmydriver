@@ -109,6 +109,19 @@ const TripCompletedPage = () => {
 
   const isPaid = booking?.paymentStatus === 'paid';
 
+  // An outstation trip that wrapped up before the booked days were up is
+  // billed on the days actually used; the prepaid remainder is credited
+  // back to the wallet at completion. Explain both, unprompted — a fare
+  // lower than the quote is otherwise just as confusing as a higher one.
+  const earlyFinish = useMemo(() => {
+    const fp = booking?.fareProration;
+    const refundRupees = Number(fp?.refundRupees) || 0;
+    const billedDays = Number(fp?.billedDays) || 0;
+    const bookedDays = Number(fp?.bookedDays) || 0;
+    if (refundRupees <= 0 || billedDays <= 0 || billedDays >= bookedDays) return null;
+    return { refundRupees, billedDays, bookedDays };
+  }, [booking]);
+
   const handleSettlePayment = async () => {
     if (!booking?._id || paying || isPaid) return;
     setPaying(true);
@@ -255,6 +268,19 @@ const TripCompletedPage = () => {
             <span className="inline-block mt-2 px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-semibold rounded-full">
               ✓ Paid
             </span>
+          )}
+          {earlyFinish && (
+            <div className="mt-3 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-left">
+              <p className="text-xs font-semibold text-emerald-900">
+                Finished early — you only paid for {earlyFinish.billedDays} of{' '}
+                {earlyFinish.bookedDays} booked day
+                {earlyFinish.bookedDays === 1 ? '' : 's'}
+              </p>
+              <p className="text-[11px] text-emerald-800 mt-0.5">
+                ₹{earlyFinish.refundRupees} for the unused days has been credited
+                back to your wallet.
+              </p>
+            </div>
           )}
         </div>
         <div className="grid grid-cols-2 gap-3">

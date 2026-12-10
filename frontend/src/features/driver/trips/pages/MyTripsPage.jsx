@@ -7,6 +7,7 @@ import Button from '../../../../components/Button';
 import { useCachedQuery } from '../../../../hooks/useCachedQuery';
 import { mergeLiveBookingIntoList } from '../../../../utils/mergeLiveBooking';
 import { buildCacheKey } from '../../../../store/lib/buildCacheKey';
+import { useDriverOnlineStore } from '../../../../store/driver/useDriverOnlineStore';
 import { useDriverTripsListStore } from '../../../../store/driver/useDriverTripsStore';
 import {
   useDriverEligibleRequestsQueryStore,
@@ -117,6 +118,17 @@ const MyTripsPage = () => {
   const fetchActive = useDriverActiveTripStore((s) => s.fetchActive);
   const fetchById = useDriverActiveTripStore((s) => s.fetchById);
   const myDriverId = useDriverAuthStore((s) => s.driver?._id || s.driver?.id);
+  // Offline drivers receive no requests at all (the backend returns an empty
+  // list), so the empty state has to explain why instead of claiming there is
+  // nothing around.
+  // Read the live toggle state from the server rather than the auth store so a
+  // direct load of this page (no home screen visit) still knows the truth.
+  const { data: onlineStatus } = useCachedQuery(
+    useDriverOnlineStore,
+    buildCacheKey('driver-online-status', {}),
+    {},
+  );
+  const isDriverOnline = onlineStatus?.isOnline ?? false;
   const applyActiveUpdate = useDriverActiveTripStore((s) => s.applyUpdate);
   const setActiveBooking = useDriverActiveTripStore((s) => s.setBooking);
   const clearActiveBooking = useDriverActiveTripStore((s) => s.clear);
@@ -396,7 +408,7 @@ const MyTripsPage = () => {
       {/* ─────────────────── REQUESTS TAB VIEW ─────────────────── */}
       {isRequestsTab ? (
         <>
-          {requestsLoading && !requestsData && (
+          {isDriverOnline && requestsLoading && !requestsData && (
             <Card className="flex flex-col items-center justify-center py-12 text-center">
               <Loader2 className="w-6 h-6 animate-spin text-primary mb-2" />
               <p className="text-xs text-text-muted">Checking available trip requests in your area...</p>
@@ -423,7 +435,28 @@ const MyTripsPage = () => {
             </Card>
           )}
 
-          {!requestsLoading && !requestsError && eligibleRequests.length === 0 && (
+          {!requestsError && !isDriverOnline && (
+            <Card className="flex flex-col items-center justify-center py-14 text-center">
+              <div className="w-14 h-14 rounded-full bg-gray-100 flex items-center justify-center mb-3">
+                <Car className="w-7 h-7 text-gray-400" />
+              </div>
+              <p className="text-base font-bold text-text">You are Offline</p>
+              <p className="text-xs text-text-muted mt-1.5 max-w-[280px] leading-relaxed">
+                Trip requests are only sent to online drivers. Go online from the
+                home screen to start receiving requests.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-4"
+                onClick={() => navigate('/driver/home')}
+              >
+                Go to Home
+              </Button>
+            </Card>
+          )}
+
+          {isDriverOnline && !requestsLoading && !requestsError && eligibleRequests.length === 0 && (
             <Card className="flex flex-col items-center justify-center py-14 text-center">
               <div className="w-14 h-14 rounded-full bg-primary/10 flex items-center justify-center mb-3">
                 <Car className="w-7 h-7 text-primary" />
@@ -443,7 +476,7 @@ const MyTripsPage = () => {
             </Card>
           )}
 
-          {eligibleRequests.map((reqItem, idx) => (
+          {isDriverOnline && eligibleRequests.map((reqItem, idx) => (
             <DriverTripRequestCard
               key={reqItem.bookingId || idx}
               request={reqItem}
