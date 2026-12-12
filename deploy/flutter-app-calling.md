@@ -148,3 +148,28 @@ failed call logs the candidate types both sides gathered
 Driver app on one phone, customer on another. Call each way: with the app in
 the foreground, in the background (tap the push), and after denying the mic
 once (expect a clear error, then allow it in Settings).
+
+## Troubleshooting: "your microphone is busy in another app"
+
+This is `getUserMedia` failing with `NotReadableError`: the OS gave the app the
+permission, but the microphone *device* is already captured. The web app now
+releases its own stream centrally and retries a busy device twice (once with
+plain `{ audio: true }`, for devices whose echo-cancellation path is
+unavailable) before it gives up, so a one-off clash resolves itself. If it
+still happens every time, it is one of these, all on the native side:
+
+- **Two WebViews are alive.** Section 4 above matters: on an "Incoming Call"
+  push, *navigate the existing WebView* or bring it to the front. Creating a
+  second WebView (or pushing a new route that builds one) leaves two copies of
+  the page running; the first still holds the mic, so the second can never get
+  it. Same thing if the customer and driver flows are separate WebViews.
+- **Another plugin holds the mic** — speech-to-text, an audio recorder, a
+  `flutter_sound`/`record` instance that was never disposed. Dispose it before
+  the WebView loads.
+- **`MODIFY_AUDIO_SETTINGS` is missing** from the Android manifest (section 1).
+  Without it the voice-communication capture mode can fail to open.
+- **An OS-level call is in progress.** Android gives the mic to the phone app;
+  nothing the WebView can do. The web app falls back to the phone dialer.
+
+To confirm which one it is, watch `adb logcat | grep -i "AudioRecord\|WebRTC"`
+while tapping Call.

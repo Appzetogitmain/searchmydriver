@@ -22,6 +22,7 @@ import {
 import Card from '../../../../components/Card';
 import Button from '../../../../components/Button';
 import PersonContactCard from '../../../../components/PersonContactCard';
+import MicPermissionBanner from '../../../../components/MicPermissionBanner';
 import TripTrackingMap from '../../../../components/maps/TripTrackingMap';
 import AdsCarousel from '../../../../components/AdsCarousel';
 import Avatar from '../../../../components/Avatar';
@@ -886,6 +887,19 @@ const DriverAssignedPage = () => {
                   </svg>
                 </div>
               </div>
+            </div>
+
+            {/* In-app calls need the microphone. Surfaced in the peek row, not
+                the collapsible body, so the customer finds out *before* they
+                tap Call — same as the driver side. Renders nothing when the
+                permission is already in order. The wrapper swallows the click
+                so tapping "Allow" doesn't also toggle the sheet. */}
+            <div
+              role="presentation"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <MicPermissionBanner />
             </div>
 
             {/* Ride-start OTP — always visible, same reasoning as the cancel

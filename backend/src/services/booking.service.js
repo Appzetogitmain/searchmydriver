@@ -770,17 +770,35 @@ export function computeOutstationDuration(pickupAt, expectedReturnAt) {
 
 /**
  * One-way outstation duration from route travel minutes.
- * Every 24-hour block (1440 min) counts as 1 day, rounded up:
- *   e.g. 300 min -> 1 day, 0 nights
- *   e.g. 1807 min -> 2 days, 1 night
  *
- * Falls back to `{ days: 1, nights: 0 }` when missing/non-positive.
+ * A day ends at midnight (00:00) — the moment the clock rolls over,
+ * the next day has started. So the day count is the number of DISTINCT
+ * calendar dates the drive spans between pickup and the projected
+ * arrival (pickup + route minutes), exactly like the round-trip rule
+ * in `computeOutstationDuration`:
+ *   e.g. pickup Mon 09:00 + 300 min  -> arrives Mon 14:00 ⇒ 1 day, 0 nights
+ *   e.g. pickup Mon 22:00 + 300 min  -> arrives Tue 03:00 ⇒ 2 days, 1 night
+ *   e.g. pickup Mon 06:00 + 1807 min -> arrives Tue 12:07 ⇒ 2 days, 1 night
+ *
+ * When `pickupAt` is unknown we can't place the drive on a calendar,
+ * so we fall back to whole 24-hour blocks rounded up.
+ *
+ * Falls back to `{ days: 1, nights: 0 }` when minutes are missing or
+ * non-positive.
  */
-export function computeOutstationOneWayDuration(durationMinutes) {
+export function computeOutstationOneWayDuration(durationMinutes, pickupAt) {
   const mins = Number(durationMinutes);
   if (!Number.isFinite(mins) || mins <= 0) return { days: 1, nights: 0 };
-  const days = Math.max(1, Math.ceil(mins / 1440));
-  return { days, nights: Math.max(0, days - 1) };
+
+  const start = pickupAt ? new Date(pickupAt) : null;
+  if (!start || Number.isNaN(start.getTime())) {
+    // No pickup anchor — best effort: every 24h block is a day.
+    const days = Math.max(1, Math.ceil(mins / 1440));
+    return { days, nights: Math.max(0, days - 1) };
+  }
+
+  const arrival = new Date(start.getTime() + mins * 60_000);
+  return computeOutstationDuration(start, arrival);
 }
 
 /**
@@ -1022,7 +1040,10 @@ export async function createBookingService(userId, body) {
   const outstationDuration =
     serviceType === SERVICE_TYPES.OUTSTATION
       ? isOneWayOutstation
-        ? computeOutstationOneWayDuration(oneWayDurationMinutes)
+        ? computeOutstationOneWayDuration(
+            oneWayDurationMinutes,
+            outstationPickupAt,
+          )
         : computeOutstationDuration(outstationPickupAt, outstationReturnAt)
       : null;
 

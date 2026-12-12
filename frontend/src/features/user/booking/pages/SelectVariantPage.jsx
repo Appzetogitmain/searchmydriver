@@ -668,12 +668,13 @@ function OutstationVariants({ pricing, draft, onPatch, onContinue }) {
     ? Math.max(1, Math.round(route.durationSeconds / 60))
     : null;
 
-  // One-way calculates days from route travel minutes (24h blocks rounded
-  // up: ceil(min / 1440)). Round-trip uses distinct calendar dates between
-  // pickup and expected return. Nights = days − 1.
+  // Both trip types count days as DISTINCT calendar dates — a day ends
+  // at midnight, so crossing 00:00 starts a new day. One-way measures
+  // pickup → projected arrival (pickup + route minutes); round-trip
+  // measures pickup → expected return. Nights = days − 1.
   const { days, nights } = useMemo(() => {
     if (tripType === TRIP_TYPE.ONE_WAY) {
-      return computeOutstationOneWayDuration(routeMin);
+      return computeOutstationOneWayDuration(routeMin, pickupAt);
     }
     if (!pickupAt || !expectedReturnAt) return { days: 0, nights: 0 };
     return computeOutstationDuration(pickupAt, expectedReturnAt);
