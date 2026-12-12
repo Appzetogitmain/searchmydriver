@@ -6,7 +6,7 @@ import useCallStore from '../store/useCallStore';
 import useSocketStore from '../store/useSocketStore';
 import { startRingtone, stopRingtone, startRingback, stopRingback, stopAllTones } from '../utils/callTones';
 import { telHref } from '../utils/phone';
-import { requestNativeMicPermission } from '../utils/nativeMic';
+import { acquireMicrophone, micErrorMessage, releaseMicrophone } from '../utils/micAccess';
 
 /** Used only if the server can't be asked for ICE servers. */
 const FALLBACK_ICE_SERVERS = [
@@ -25,9 +25,6 @@ const MEDIA_DISCONNECT_GRACE_MS = 10_000;
 const ICE_RESTART_WAIT_MS = 12_000;
 /** Upper bound for one queued signalling step (ICE fetch is capped at 5s). */
 const SIGNAL_STEP_TIMEOUT_MS = 10_000;
-const AUDIO_CONSTRAINTS = {
-  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-};
 
 const OFFER_ERRORS = {
   busy: 'They are on another call. Try again shortly.',
@@ -78,36 +75,6 @@ async function request(event, payload, timeoutMs = 8000) {
   const s = getSocket();
   if (!s?.connected) throw new Error('offline');
   return s.timeout(timeoutMs).emitWithAck(event, payload);
-}
-
-/**
- * Microphone access. Inside the Flutter / React Native wrapper the WebView
- * blocks `getUserMedia` until the *native* app has granted RECORD_AUDIO, so we
- * ask the wrapper's bridge first (a no-op in a plain browser).
- * See `deploy/flutter-app-calling.md`.
- */
-async function acquireMicrophone() {
-  const native = await requestNativeMicPermission();
-  if (native === false) {
-    const err = new Error('Microphone permission denied by the app');
-    err.name = 'NotAllowedError';
-    throw err;
-  }
-  return navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
-}
-
-function micErrorMessage(err) {
-  const name = err?.name || '';
-  if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return 'Microphone permission is blocked. Allow it in your browser/app settings to make calls.';
-  }
-  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
-    return 'No microphone found on this device.';
-  }
-  if (name === 'NotReadableError') {
-    return 'Your microphone is being used by another app.';
-  }
-  return 'Could not access the microphone.';
 }
 
 /**
@@ -172,10 +139,10 @@ export function useWebRTC() {
       }
       pcRef.current = null;
     }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
+    // Central release: the mic must never stay held after a call, or the
+    // next one fails with "microphone in use by another app".
+    releaseMicrophone(localStreamRef.current);
+    localStreamRef.current = null;
     callIdRef.current = null;
     bookingIdRef.current = null;
     roleRef.current = null;
@@ -625,7 +592,7 @@ export function useWebRTC() {
     }
     if (callIdRef.current !== callId) {
       // User hung up while the permission prompt was open.
-      stream.getTracks().forEach((t) => t.stop());
+      releaseMicrophone(stream);
       return true;
     }
     localStreamRef.current = stream;
@@ -709,7 +676,7 @@ export function useWebRTC() {
       return;
     }
     if (callIdRef.current !== callId || !pcRef.current) {
-      stream.getTracks().forEach((t) => t.stop());
+      releaseMicrophone(stream);
       return;
     }
     localStreamRef.current = stream;

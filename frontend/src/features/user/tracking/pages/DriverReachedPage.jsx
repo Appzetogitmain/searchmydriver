@@ -5,9 +5,12 @@ import Card from '../../../../components/Card';
 import Button from '../../../../components/Button';
 import Avatar from '../../../../components/Avatar';
 import TripTrackingMap from '../../../../components/maps/TripTrackingMap';
+import MicPermissionBanner from '../../../../components/MicPermissionBanner';
 import useUserActiveBookingStore from '../../../../store/user/useUserActiveBookingStore';
 import { useFirebaseDriverLocations } from '../../../../hooks/useFirebaseDriverLocations';
 import { BOOKING_STATUS } from '../../../../constants/bookingStatus';
+import { placeCall } from '../../../../utils/placeCall';
+import { getDriverPhotoUrl } from '../../../../utils/documents';
 
 /**
  * "Driver has arrived" screen — same layout as `DriverOnWayPage`, but
@@ -25,6 +28,7 @@ const DriverReachedPage = () => {
 
   const driverObj = typeof booking?.driverId === 'object' ? booking?.driverId : null;
   const driverId = driverObj?._id || (typeof booking?.driverId === 'string' ? booking.driverId : null);
+  const driverPhone = driverObj?.phone_no || driverObj?.phone || null;
   const { map: liveDrivers } = useFirebaseDriverLocations();
   const liveDriver = driverId ? liveDrivers[String(driverId)] : null;
 
@@ -111,8 +115,26 @@ const DriverReachedPage = () => {
             </div>
           ) : null}
 
+          <MicPermissionBanner className="mb-3" />
+
           <div className="flex gap-3 mb-2">
-            <Button variant="secondary" size="md" className="flex-1" icon={Phone}>Call</Button>
+            <Button
+              variant="secondary"
+              size="md"
+              className="flex-1"
+              icon={Phone}
+              disabled={!booking?._id && !driverPhone}
+              onClick={() =>
+                placeCall({
+                  bookingId: booking?._id,
+                  name: driverObj?.name || driverObj?.fullName || 'Driver',
+                  photo: getDriverPhotoUrl(driverObj),
+                  phone: driverPhone,
+                })
+              }
+            >
+              Call
+            </Button>
             <Button variant="secondary" size="md" className="flex-1" icon={MessageSquare}>Message</Button>
           </div>
         </Card>

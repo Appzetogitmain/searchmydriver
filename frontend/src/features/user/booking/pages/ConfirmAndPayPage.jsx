@@ -337,7 +337,7 @@ const ConfirmAndPayPage = () => {
           : pickupAt
         : pickedReturnAt;
       const { days, nights } = isOneWayTrip
-        ? computeOutstationOneWayDuration(durationMins)
+        ? computeOutstationOneWayDuration(durationMins, pickupAt)
         : computeOutstationDuration(pickupAt, expectedReturnAt);
       setOutstation({
         pickupAt,
@@ -1504,7 +1504,7 @@ function OutstationPickupEditDialogBody({
   // before they commit. Mirrors the formula used downstream on save.
   const previewDuration = useMemo(() => {
     if (tripType === 'one_way') {
-      return computeOutstationOneWayDuration(estimatedDurationMinutes);
+      return computeOutstationOneWayDuration(estimatedDurationMinutes, pickupAt);
     }
     return computeOutstationDuration(pickupAt, expectedReturnAt);
   }, [pickupAt, expectedReturnAt, tripType, estimatedDurationMinutes]);

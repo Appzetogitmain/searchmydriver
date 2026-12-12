@@ -8,6 +8,9 @@
     "dev:https": "node scripts/dev-https.mjs",
     "build": "vite build",
     "lint": "eslint .",
+    "test:mic": "node tests/micAccess.test.mjs",
+    "test:bridge": "node tests/nativeMic.test.mjs",
+    "test": "npm run test:mic && npm run test:bridge",
     "preview": "vite preview"
   },
   "dependencies": {

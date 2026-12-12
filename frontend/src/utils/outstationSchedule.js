@@ -7,7 +7,8 @@
  * will return.
  *
  *   Days  = number of DISTINCT calendar dates the trip spans
- *           (local time). Same-day = 1, overnight = 2, etc.
+ *           (local time). A day ends at midnight (00:00), so crossing
+ *           00:00 starts a new day. Same-day = 1, overnight = 2, etc.
  *   Nights = days − 1 (one less night than days, since the customer
  *           is back home on the final day).
  *
@@ -36,16 +37,33 @@ export function computeOutstationDuration(pickupAt, expectedReturnAt) {
 
 /**
  * One-way outstation duration derived from the Google Directions route
- * travel time in minutes. Every 24-hour block (1440 min) counts as 1 day,
- * rounded up (e.g. 1807 min -> 2 days, 1 night).
+ * travel time in minutes.
+ *
+ * A day ends at midnight (00:00) — once the clock rolls over, the next
+ * day has begun. So days = number of DISTINCT calendar dates the drive
+ * spans, from pickup to the projected arrival (pickup + route minutes),
+ * the same rule round trips use:
+ *   e.g. pickup Mon 09:00 + 300 min  -> arrives Mon 14:00 => 1 day, 0 nights
+ *   e.g. pickup Mon 22:00 + 300 min  -> arrives Tue 03:00 => 2 days, 1 night
+ *   e.g. pickup Mon 06:00 + 1807 min -> arrives Tue 12:07 => 2 days, 1 night
+ *
+ * Without a `pickupAt` anchor the drive can't be placed on a calendar,
+ * so we fall back to whole 24-hour blocks rounded up.
  *
  * Falls back to `{ days: 1, nights: 0 }` when minutes are missing or <= 0.
  */
-export function computeOutstationOneWayDuration(routeMinutes) {
+export function computeOutstationOneWayDuration(routeMinutes, pickupAt) {
   const mins = Number(routeMinutes);
   if (!Number.isFinite(mins) || mins <= 0) return { days: 1, nights: 0 };
-  const days = Math.max(1, Math.ceil(mins / 1440));
-  return { days, nights: Math.max(0, days - 1) };
+
+  const start = pickupAt ? new Date(pickupAt) : null;
+  if (!start || Number.isNaN(start.getTime())) {
+    const days = Math.max(1, Math.ceil(mins / 1440));
+    return { days, nights: Math.max(0, days - 1) };
+  }
+
+  const arrival = new Date(start.getTime() + mins * 60_000);
+  return computeOutstationDuration(start, arrival);
 }
 
 /**
