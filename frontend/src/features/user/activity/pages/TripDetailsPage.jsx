@@ -30,6 +30,7 @@ import Button from '../../../../components/Button';
 import Avatar from '../../../../components/Avatar';
 import DriverOfficialIdCard from '../../../../components/DriverOfficialIdCard';
 import Badge from '../../../../components/Badge';
+import MicPermissionBanner from '../../../../components/MicPermissionBanner';
 import {
   ACTIVE_BOOKING_STATUSES,
   BOOKING_STATUS,
@@ -422,6 +423,10 @@ const TripDetailsPage = () => {
           || status === BOOKING_STATUS.IN_EMERGENCY_POOL) && (
           <ScheduledTimelineCard booking={booking} />
         )}
+
+        {/* Only a live trip offers the in-app call, so that's the only time
+            a missing mic permission is worth mentioning. */}
+        {driver && isLive && <MicPermissionBanner />}
 
         {driver && (
           <DriverCard

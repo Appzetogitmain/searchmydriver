@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { MicOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { canUseAppCalling } from '../hooks/useWebRTC';
-import { isNativeWebView, requestNativeMicPermission } from '../utils/nativeMic';
+import { isNativeWebView } from '../utils/nativeMic';
+import { acquireMicrophone, micErrorMessage } from '../utils/micAccess';
 
 /**
  * In-app calls need the microphone, and the moment to discover it is missing
@@ -47,19 +48,17 @@ export default function MicPermissionBanner({ className = '' }) {
   const grant = useCallback(async () => {
     setBusy(true);
     try {
-      const native = await requestNativeMicPermission();
-      if (native === false) {
-        toast.error('Allow microphone access for this app in your phone settings.');
-        setState('denied');
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((t) => t.stop());
+      // `probe` releases the device again straight away: holding it here is
+      // what makes the real call fail with "mic in use by another app".
+      await acquireMicrophone({ probe: true });
       setState('granted');
       toast.success('Microphone enabled — in-app calls are ready.');
-    } catch {
-      setState('denied');
-      toast.error('Microphone access was blocked. Enable it in your settings to call in the app.');
+    } catch (err) {
+      // A busy device is not a blocked one — don't tell them to go to
+      // Settings when the fix is to close the other app and tap again.
+      const blocked = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
+      setState(blocked ? 'denied' : 'prompt');
+      toast.error(micErrorMessage(err));
     } finally {
       setBusy(false);
     }
