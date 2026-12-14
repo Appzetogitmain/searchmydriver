@@ -153,7 +153,7 @@ export async function enqueueScheduledBookingJobs(booking) {
 
   // Reuse the single source of truth for the schedule decision so the
   // queue and the booking flow can never disagree on assignAt.
-  const { decideScheduleTier } = await import(
+  const { decideScheduleTier, resolveEscalateAtMs } = await import(
     '../services/bookingScheduled.service.js'
   );
   const decision = decideScheduleTier(new Date(start), new Date(now), config);
@@ -172,9 +172,12 @@ export async function enqueueScheduledBookingJobs(booking) {
     ),
   ];
 
-  // Escalate to emergency pool (no-op for past-due, e.g. user books
-  // within the emergency window — escalate immediately in that case).
-  const escalateAt = start - config.EMERGENCY_POOL_MINUTES * 60_000;
+  // Escalate to the emergency pool. `resolveEscalateAtMs` keeps a booking
+  // made inside the emergency window (pickup under EMERGENCY_POOL_MINUTES
+  // away) with the auto-dispatcher until MIN_DISPATCH_WINDOW_MINUTES before
+  // pickup — otherwise this job fired at creation time and parked the ride
+  // for manual assignment before any driver could take it.
+  const escalateAt = resolveEscalateAtMs(start, config, now);
   const escalateDelay = Math.max(0, escalateAt - now);
   tasks.push(
     queue.add(

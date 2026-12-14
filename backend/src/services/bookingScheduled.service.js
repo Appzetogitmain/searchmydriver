@@ -108,6 +108,31 @@ function getScheduledStartAt(booking) {
  * booking-creation time). `escalateAt` is always populated so the
  * emergency-pool safety net runs even when the initial search fails.
  */
+/**
+ * When should the emergency-pool safety net take over?
+ *
+ * Normally `scheduledStartAt − EMERGENCY_POOL_MINUTES`. But a booking made
+ * *inside* that window (pickup under 2 hours away — allowed, the hard floor
+ * is only 30 minutes) has a cutoff that is already in the past, so the
+ * dispatcher got exactly one wave and the booking was parked for manual
+ * assignment, invisible to every driver. In that case keep auto-dispatching
+ * until `MIN_DISPATCH_WINDOW_MINUTES` before pickup instead.
+ *
+ * Returns epoch ms, or 0 when there's no usable start time.
+ */
+export function resolveEscalateAtMs(startMs, config, nowMs = Date.now()) {
+  const start = Number(startMs) || 0;
+  if (!start) return 0;
+  const cfg = { ...SCHEDULED_BOOKING, ...(config || {}) };
+  const normal =
+    start - (Number(cfg.EMERGENCY_POOL_MINUTES) || SCHEDULED_BOOKING.EMERGENCY_POOL_MINUTES) * 60_000;
+  if (normal > nowMs) return normal;
+  const floor =
+    start - (Number(cfg.MIN_DISPATCH_WINDOW_MINUTES) || SCHEDULED_BOOKING.MIN_DISPATCH_WINDOW_MINUTES) * 60_000;
+  // Pickup is already inside the floor too (very late booking) — escalate now.
+  return Math.max(normal, Math.min(floor, start));
+}
+
 export function decideScheduleTier(scheduledStartAt, now, config) {
   const start = new Date(scheduledStartAt);
   const startMs = start.getTime();
@@ -117,7 +142,7 @@ export function decideScheduleTier(scheduledStartAt, now, config) {
   const startHour = start.getHours();
 
   const cfg = { ...SCHEDULED_BOOKING, ...(config || {}) };
-  const escalateAt = new Date(startMs - cfg.EMERGENCY_POOL_MINUTES * 60_000);
+  const escalateAt = new Date(resolveEscalateAtMs(startMs, cfg, nowMs));
 
   // Whole-day diff between today and pickup day (local midnight buckets).
   // Same day = 0, tomorrow = 1, day-after-tomorrow = 2 …
@@ -373,10 +398,7 @@ export async function scheduleAssignmentRetryOrEscalate(bookingId) {
     Math.max(1, Number(config.RETRY_DELAY_MINUTES) || SCHEDULED_BOOKING.RETRY_DELAY_MINUTES) *
     60_000;
   const start = getScheduledStartAt(booking)?.getTime() || 0;
-  const escalateCutoff = start
-    ? start - (Number(config.EMERGENCY_POOL_MINUTES) || SCHEDULED_BOOKING.EMERGENCY_POOL_MINUTES) *
-      60_000
-    : 0;
+  const escalateCutoff = resolveEscalateAtMs(start, config);
   const nextRunAt = Date.now() + retryDelayMs;
 
   // No runway left → escalate to the emergency pool right away rather

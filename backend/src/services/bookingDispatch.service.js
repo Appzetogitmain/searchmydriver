@@ -1184,8 +1184,13 @@ export async function getDriverPendingOffersService(driverId) {
   // Offline drivers get no requests at all.
   if (!driver.isOnline) return [];
 
+  // Only SEARCHING bookings belong in the live offer modal. A
+  // PENDING_ASSIGNMENT booking is still waiting on staff assignment or on the
+  // scheduler to flip it to SEARCHING, and `acceptBookingService` refuses
+  // anything that isn't SEARCHING — so surfacing one here produced an offer
+  // whose Accept button could only ever 400 with `no_longer_searching`.
   const activeBookings = await Booking.find({
-    status: { $in: [BOOKING_STATUS.SEARCHING, BOOKING_STATUS.PENDING_ASSIGNMENT] },
+    status: BOOKING_STATUS.SEARCHING,
     'dispatch.pendingOfferIds': driverId
   }).populate('userId', 'name phone_no profilePicture')
     .populate({

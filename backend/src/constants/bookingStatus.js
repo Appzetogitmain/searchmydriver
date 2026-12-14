@@ -219,6 +219,22 @@ export const SCHEDULED_BOOKING = Object.freeze({
   LEAD_SCHEDULE_HOUR: 18,
   EMERGENCY_POOL_MINUTES: 120,
   /**
+   * Floor on the auto-dispatch window, in minutes before pickup.
+   *
+   * `EMERGENCY_POOL_MINUTES` assumes the booking was made well ahead of
+   * pickup. A ride booked *inside* that window (the floor is only
+   * `MIN_SCHEDULED_LEAD_HOURS` = 30 min, so anything under 2 hours) has a
+   * cutoff that is already in the past, which sent it to the manual pool
+   * after a single 30-second wave — drivers never saw it in their request
+   * list and got no second chance at it.
+   *
+   * When the emergency cutoff has already passed at the moment we'd
+   * schedule, the dispatcher instead keeps retrying until this many
+   * minutes before pickup. Bookings made before the window are unaffected
+   * and still escalate at `scheduledStartAt − EMERGENCY_POOL_MINUTES`.
+   */
+  MIN_DISPATCH_WINDOW_MINUTES: 20,
+  /**
    * Minutes to wait between assignment retries when the dispatcher
    * comes back empty. The retry loop keeps firing until we run out of
    * runway before `scheduledStartAt − EMERGENCY_POOL_MINUTES`; after

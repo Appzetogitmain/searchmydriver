@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import api from '../../utils/api';
+import {
+  isBookingGoneReason,
+  acceptErrorReason,
+  acceptErrorMessage,
+} from '../../utils/bookingOfferReasons';
 
 /**
  * Tracks the in-flight booking offers a driver currently holds.
@@ -79,8 +84,22 @@ const useDriverIncomingOfferStore = create((set, get) => ({
       const booking = await get().fetchActive();
       return booking;
     } catch (err) {
-      const message = err?.response?.data?.message || err?.message || 'Failed to accept';
-      set({ busy: null, error: message });
+      // When the booking itself is gone (`no_longer_searching`, `not_found`),
+      // keeping the offer on screen just invites the driver to tap Accept
+      // again — every retry 400s with the same reason. Drop the card and let
+      // the message explain why; anything that's only about *this* driver
+      // right now (busy, negative wallet, city) stays actionable.
+      const reason = acceptErrorReason(err);
+      const message = acceptErrorMessage(err);
+      if (isBookingGoneReason(reason)) {
+        set((state) => ({
+          offers: state.offers.filter((o) => o.bookingId !== bookingId),
+          busy: null,
+          error: message,
+        }));
+      } else {
+        set({ busy: null, error: message });
+      }
       throw err;
     }
   },
