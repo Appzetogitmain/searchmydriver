@@ -4,9 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node init && vite",
-    "dev:https": "node init && node scripts/dev-https.mjs",
-    "build": "node init && vite build",
+    "dev": "vite",
+    "dev:https": "node scripts/dev-https.mjs",
+    "build": "vite build",
     "lint": "eslint .",
     "test:mic": "node tests/micAccess.test.mjs",
     "test:bridge": "node tests/nativeMic.test.mjs",
