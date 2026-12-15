@@ -70,7 +70,8 @@ function formatTripRequestItem(booking, driver, carDoc, carTypeDoc, { driverIsBu
   const driverIdStr = String(driver._id);
   const isTaken =
     booking.status !== BOOKING_STATUS.SEARCHING &&
-    booking.status !== BOOKING_STATUS.PENDING_ASSIGNMENT;
+    booking.status !== BOOKING_STATUS.PENDING_ASSIGNMENT &&
+    booking.status !== BOOKING_STATUS.IN_EMERGENCY_POOL;
   const isAssignedToMe = String(booking.driverId) === driverIdStr;
   const takenByOther = isTaken && !isAssignedToMe;
   const isDirectOffer = (booking.dispatch?.pendingOfferIds || []).some(
@@ -172,7 +173,11 @@ function formatTripRequestItem(booking, driver, carDoc, carTypeDoc, { driverIsBu
     category = 'outstation';
   } else if (booking.bookingType === BOOKING_TYPE.SCHEDULED) {
     category = 'scheduled';
-  } else if (isDirectOffer || booking.status === BOOKING_STATUS.SEARCHING) {
+  } else if (
+    isDirectOffer ||
+    booking.status === BOOKING_STATUS.SEARCHING ||
+    booking.status === BOOKING_STATUS.IN_EMERGENCY_POOL
+  ) {
     category = 'current';
   }
 
@@ -188,6 +193,12 @@ function formatTripRequestItem(booking, driver, carDoc, carTypeDoc, { driverIsBu
   // to SEARCHING by the scheduler closer to pickup. The accept endpoint only
   // takes SEARCHING bookings, so Accept on these always failed with
   // `no_longer_searching`.
+  //
+  // IN_EMERGENCY_POOL is deliberately NOT awaiting-assignment: the pool is
+  // the manual-rescue queue for a scheduled ride the dispatcher could not
+  // pair, and parking it there used to hide it from every driver until an
+  // admin got to it. `acceptBookingService` now takes these directly, so a
+  // driver who sees one can self-claim it and beat the admin to it.
   const awaitingAssignment = booking.status === BOOKING_STATUS.PENDING_ASSIGNMENT;
 
   const busyBlocked =
@@ -258,6 +269,21 @@ function formatTripRequestItem(booking, driver, carDoc, carTypeDoc, { driverIsBu
  * 4. Scheduled bookings awaiting assignment
  * 5. Recently assigned bookings (for real-time "Booked by another" feedback)
  */
+/**
+ * Statuses a driver may still be shown and still claim.
+ *
+ * IN_EMERGENCY_POOL is included on purpose: escalation parks an
+ * unassigned scheduled ride in the manual-assignment queue, and leaving
+ * it out of this query meant the booking vanished from every driver's
+ * list the moment it escalated — the customer saw a "Manual" card that
+ * no driver could ever pick up.
+ */
+const OPEN_REQUEST_STATUSES = [
+  BOOKING_STATUS.SEARCHING,
+  BOOKING_STATUS.PENDING_ASSIGNMENT,
+  BOOKING_STATUS.IN_EMERGENCY_POOL,
+];
+
 export async function getDriverEligibleTripRequestsService(driverId, filters = {}) {
   const driver = await Driver.findById(driverId).lean();
   if (!driver) return [];
@@ -286,11 +312,12 @@ export async function getDriverEligibleTripRequestsService(driverId, filters = {
     // 1. Direct broadcast offers targeted to this driver
     {
       'dispatch.pendingOfferIds': driverId,
-      status: { $in: [BOOKING_STATUS.SEARCHING, BOOKING_STATUS.PENDING_ASSIGNMENT] },
+      status: { $in: OPEN_REQUEST_STATUSES },
     },
-    // 2. Open searching bookings
+    // 2. Open searching bookings (plus emergency-pool rescues, which stay
+    //    claimable by any eligible driver while admins work the queue)
     {
-      status: { $in: [BOOKING_STATUS.SEARCHING, BOOKING_STATUS.PENDING_ASSIGNMENT] },
+      status: { $in: OPEN_REQUEST_STATUSES },
     },
     // 3. Recently taken bookings for live state sync
     {

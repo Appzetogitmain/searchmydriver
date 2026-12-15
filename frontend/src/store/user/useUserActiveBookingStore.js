@@ -237,6 +237,28 @@ const useUserActiveBookingStore = create((set, get) => ({
   },
 
   /**
+   * Cancel a specific booking by id.
+   *
+   * `cancelBooking` above only ever reaches the booking this store is
+   * currently tracking, which is the single most-relevant active one.
+   * The trips list can show several active bookings at once (a scheduled
+   * ride parked in the manual-assignment pool, say), and the user needs
+   * to be able to cancel the row they tapped — not whichever booking the
+   * store happens to hold. Only replaces the tracked booking when the id
+   * actually matches, so cancelling a background row doesn't clobber the
+   * live trip.
+   */
+  async cancelBookingById(bookingId, reason = 'cancelled_by_user') {
+    if (!bookingId) return null;
+    const res = await api.post(`/auth/bookings/${bookingId}/cancel`, { reason });
+    const booking = res?.data?.data?.booking || null;
+    if (booking && String(get().booking?._id) === String(bookingId)) {
+      set({ booking });
+    }
+    return booking;
+  },
+
+  /**
    * Customer ends the ride at the drop. The backend calculates the final fare
    * (shown in the post-ride payment sheet); the driver then confirms payment.
    * Merged via applyUpdate so the populated driver object isn't replaced.

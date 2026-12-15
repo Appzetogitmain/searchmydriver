@@ -770,7 +770,16 @@ async function shouldImmediatelyLockDriver(booking) {
 export async function acceptBookingService(bookingId, driverId) {
   const booking = await Booking.findOne({ _id: bookingId, isDeleted: false });
   if (!booking) return { ok: false, reason: 'not_found' };
-  if (booking.status !== BOOKING_STATUS.SEARCHING) {
+  /**
+   * A booking that escalated into the emergency pool is still unassigned —
+   * it just left the wave dispatcher so admins could place it by hand.
+   * Refusing it here meant the only way out of the pool was an admin, so a
+   * driver who saw the request could never take it. Self-claim is allowed:
+   * whoever gets there first wins, and the admin's assign endpoint refuses
+   * once the status has moved on.
+   */
+  const fromEmergencyPool = booking.status === BOOKING_STATUS.IN_EMERGENCY_POOL;
+  if (booking.status !== BOOKING_STATUS.SEARCHING && !fromEmergencyPool) {
     return { ok: false, reason: 'no_longer_searching' };
   }
   const pending = (booking.dispatch?.pendingOfferIds || []).map(String);
@@ -858,6 +867,21 @@ export async function acceptBookingService(bookingId, driverId) {
   booking.driverId = driverId;
   const acceptedAt = new Date();
   booking.timeline.driverAssignedAt = acceptedAt;
+
+  // Stamp the pool audit trail so the admin screen shows how the booking
+  // left the queue (self-claimed by a driver, not placed by staff).
+  if (fromEmergencyPool) {
+    booking.scheduled = {
+      ...(booking.scheduled?.toObject?.() || booking.scheduled || {}),
+      emergencyPool: {
+        ...(booking.scheduled?.emergencyPool?.toObject?.() ||
+          booking.scheduled?.emergencyPool ||
+          {}),
+        assignedAt: acceptedAt,
+        notes: 'Self-claimed by driver from the trip-requests list',
+      },
+    };
+  }
 
   // When a previous driver cancelled a *paid* booking the dispatcher
   // re-queues it as SEARCHING with paymentStatus still PAID. In that
@@ -968,9 +992,13 @@ export async function acceptBookingService(bookingId, driverId) {
   // will be useful to both sides. Fire-and-forget (queue is best-effort).
   if (booking.bookingType === BOOKING_TYPE.SCHEDULED) {
     import('./bookingScheduled.service.js')
-      .then(({ enqueueRemindersAfterAssignment }) =>
-        enqueueRemindersAfterAssignment(booking),
-      )
+      .then(({ cancelScheduledBookingJobs, enqueueRemindersAfterAssignment }) => {
+        // Drop any queued escalate/retry jobs first — the booking now has
+        // a driver, so re-escalating it into the manual pool would be
+        // wrong. Mirrors `adminAssignDriverToEmergencyPoolService`.
+        cancelScheduledBookingJobs(booking._id).catch(() => {});
+        return enqueueRemindersAfterAssignment(booking);
+      })
       .catch((err) =>
         console.warn(
           '[bookingDispatch] reminder enqueue failed for',

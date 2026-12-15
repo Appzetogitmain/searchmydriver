@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
 import {
   AlertCircle,
   Calendar,
@@ -16,8 +17,10 @@ import {
   Star,
   Wallet,
   Banknote,
+  XCircle,
 } from 'lucide-react';
 import Avatar from '../../../../components/Avatar';
+import ConfirmDialog from '../../../../components/ConfirmDialog';
 import { useCachedQuery } from '../../../../hooks/useCachedQuery';
 import { mergeLiveBookingIntoList } from '../../../../utils/mergeLiveBooking';
 import { buildCacheKey } from '../../../../store/lib/buildCacheKey';
@@ -32,6 +35,7 @@ import { SERVICE_TYPES, SERVICE_TYPE_LABELS } from '../../../../constants/servic
 import { useSocketEvent } from '../../../../hooks/useSocket';
 import { S2C_EVENTS } from '../../../../constants/socketEvents';
 import { getDriverPhotoUrl } from '../../../../utils/documents';
+import { previewUserCancellation } from '../../booking/utils/cancellationPreview';
 
 /**
  * /user/activity — the user's "My Trips" rail.
@@ -46,13 +50,34 @@ import { getDriverPhotoUrl } from '../../../../utils/documents';
 
 const TABS = ['Active', 'Completed', 'Cancelled'];
 
+/**
+ * Statuses the user may cancel straight from a trips-list card.
+ *
+ * Deliberately limited to the pre-driver phases. Once a driver is
+ * assigned the cancellation carries a fee, a driver to notify and an
+ * in-progress map, so those stay on the dedicated tracking screen where
+ * the full context is on display. Before assignment there is nothing to
+ * read but the card itself — and a booking parked in the manual
+ * (`in_emergency_pool`) queue could previously not be cancelled from
+ * here at all, leaving the user stuck waiting on an admin.
+ */
+const LIST_CANCELLABLE_STATUSES = [
+  BOOKING_STATUS.PENDING_ASSIGNMENT,
+  BOOKING_STATUS.SEARCHING,
+  BOOKING_STATUS.IN_EMERGENCY_POOL,
+];
+
 const ActivityPage = () => {
   const navigate = useNavigate();
   const activeBooking = useUserActiveBookingStore((s) => s.booking);
   const fetchActive = useUserActiveBookingStore((s) => s.fetchActive);
   const applyActiveUpdate = useUserActiveBookingStore((s) => s.applyUpdate);
   const clearActiveBooking = useUserActiveBookingStore((s) => s.clear);
+  const cancelBookingById = useUserActiveBookingStore((s) => s.cancelBookingById);
   const [activeTab, setActiveTab] = useState('Active');
+  // The booking the cancel-confirm sheet is currently about, if any.
+  const [pendingCancel, setPendingCancel] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
 
   const {
     data: bookings = [],
@@ -132,6 +157,44 @@ const ActivityPage = () => {
     [navigate],
   );
 
+  const confirmCancel = useCallback(async () => {
+    if (!pendingCancel?._id || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelBookingById(pendingCancel._id, 'cancelled_by_user');
+      // If the cancelled row was the tracked active booking, drop it so
+      // the Active tab doesn't keep rendering a dead trip.
+      if (String(activeBooking?._id) === String(pendingCancel._id)) {
+        clearActiveBooking();
+      }
+      setPendingCancel(null);
+      toast.success('Booking cancelled');
+      await refetch?.().catch(() => {});
+      fetchActive().catch(() => {});
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.message || 'Could not cancel this booking',
+      );
+    } finally {
+      setCancelling(false);
+    }
+  }, [
+    pendingCancel,
+    cancelling,
+    cancelBookingById,
+    activeBooking,
+    clearActiveBooking,
+    refetch,
+    fetchActive,
+  ]);
+
+  const cancelPreview = useMemo(
+    () => (pendingCancel ? previewUserCancellation(pendingCancel) : null),
+    [pendingCancel],
+  );
+  const cancelFee = Number(cancelPreview?.feeCharged) || 0;
+  const cancelRefund = Number(cancelPreview?.refundAmount) || 0;
+
   return (
     <div className="flex-1 flex flex-col bg-bg">
       <div className="sticky top-0 bg-white px-4 pt-5 pb-0 shadow-sm z-30">
@@ -180,11 +243,34 @@ const ActivityPage = () => {
               key={booking._id}
               booking={booking}
               onOpen={() => openTrip(booking._id)}
+              onCancel={() => setPendingCancel(booking)}
               indexInList={idx}
             />
           ))
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingCancel)}
+        onClose={() => {
+          if (!cancelling) setPendingCancel(null);
+        }}
+        onConfirm={confirmCancel}
+        title="Cancel this booking?"
+        description={
+          cancelFee > 0
+            ? `A cancellation fee of \u20B9${cancelFee.toLocaleString('en-IN')} applies.${
+                cancelRefund > 0
+                  ? ` \u20B9${cancelRefund.toLocaleString('en-IN')} will be refunded to your wallet.`
+                  : ''
+              }`
+            : "We haven't assigned a driver yet, so you won't be charged."
+        }
+        confirmLabel="Cancel booking"
+        cancelLabel="Keep booking"
+        variant="danger"
+        loading={cancelling}
+      />
     </div>
   );
 };
@@ -443,8 +529,11 @@ function extractBookingFareDetails(booking) {
   };
 }
 
-function TripHistoryCard({ booking, onOpen, indexInList = 0 }) {
+function TripHistoryCard({ booking, onOpen, onCancel, indexInList = 0 }) {
   const badge = STATUS_BADGES[booking.status] || FALLBACK_BADGE;
+  const canCancel =
+    typeof onCancel === 'function' &&
+    LIST_CANCELLABLE_STATUSES.includes(booking.status);
   const StatusIcon = badge.icon;
   const serviceLabel =
     SERVICE_TYPE_LABELS[booking.serviceType] ||
@@ -652,6 +741,24 @@ function TripHistoryCard({ booking, onOpen, indexInList = 0 }) {
           ) : null}
           <ChevronRight className="w-4 h-4 text-text-muted/70 shrink-0 group-hover:text-primary" />
         </div>
+
+        {/* Row 4 — Cancel. Only before a driver is assigned; `stopPropagation`
+            keeps the tap off the card's open-trip handler. */}
+        {canCancel && (
+          <div className="mt-3 pt-3 border-t border-border-light">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCancel();
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-semibold transition-colors hover:bg-rose-100 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+              Cancel ride
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
