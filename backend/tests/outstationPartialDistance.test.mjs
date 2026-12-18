@@ -107,13 +107,18 @@ check('5 booked days, wrapped up in 3 -> bills 3',
     endedAt: new Date('2026-01-03T14:00:00Z'),
     bookedDays: 5,
   }) === 3);
-check('exactly 72 h is 3 days, not 4',
+// Days are now DISTINCT CALENDAR DATES in APP_TIMEZONE, not rolling 24-hour
+// blocks. 09:00Z is 14:30 IST, so 1 Jan -> 4 Jan touches four dates and bills
+// four days. Under the old block rule this was 3: the customer was quoted on
+// calendar dates at booking time and charged on blocks at the end, and the
+// difference was always a free day. See `billedOutstationDays`.
+check('72 h across four calendar dates is 4 days',
   billedOutstationDays({
     startedAt: new Date('2026-01-01T09:00:00Z'),
     endedAt: new Date('2026-01-04T09:00:00Z'),
     bookedDays: 5,
-  }) === 3);
-check('72 h + 1 min rolls into a 4th day',
+  }) === 4);
+check('an extra minute inside the same date does not add a day',
   billedOutstationDays({
     startedAt: new Date('2026-01-01T09:00:00Z'),
     endedAt: new Date('2026-01-04T09:01:00Z'),
@@ -125,12 +130,16 @@ check('a trip abandoned after 5 minutes still owes the 1-day minimum',
     endedAt: new Date('2026-01-01T09:05:00Z'),
     bookedDays: 5,
   }) === 1);
-check('overruns are capped at the booked days (extensions bill those)',
+// Gap 5 below noted that extra DAYS were simply given away: the result was
+// clamped to `bookedDays`, so a ride that ran long billed the days it booked
+// and the rest were free. The clamp is gone — overrun days are billed and
+// collected at completion by `settleFareUnderpayment`.
+check('overruns are billed, not capped at the booked days',
   billedOutstationDays({
     startedAt: new Date('2026-01-01T09:00:00Z'),
     endedAt: new Date('2026-01-20T09:00:00Z'),
     bookedDays: 5,
-  }) === 5);
+  }) === 20);
 check('a trip that never started bills the booked days untouched',
   billedOutstationDays({ bookedDays: 5 }) === 5);
 
@@ -373,8 +382,10 @@ check('dense chord summing is accurate — error under 0.5% on a clean stream',
 /* ------------------------------------------------------------------ */
 console.log('\n[F] GAP — nothing caps the distance at what was quoted');
 /* ------------------------------------------------------------------ */
-// Days are capped at bookedDays precisely so proration cannot become a second,
-// uncapped billing channel. Distance has no such cap.
+// Neither days nor distance is capped at what was quoted any more. Days at
+// least announce themselves: an overrun is stamped on `fareProration` and
+// shown to the customer and the driver as "ran past midnight". Distance has
+// no equivalent — it is silently added.
 const detoured = await calculateFinalTripFare({
   booking: bookedBooking.toObject(),
   actualDurationMin: 360,
@@ -382,10 +393,11 @@ const detoured = await calculateFinalTripFare({
 });
 gap('a measured distance above the quote is billed in full, with no consent step',
   detoured.fareBreakdown.totalPayable > asQuoted.fareBreakdown.totalPayable,
-  'Extra DAYS require the extension flow (customer OTP + payment). Extra KM ' +
-  'are simply added to the final fare. A detour — or GPS noise — bills the ' +
-  'customer above the quote with no approval, and amountDueForBooking will ' +
-  'ask them for the difference.',
+  'Extra KM are added to the final fare with no consent step and no record ' +
+  'of why. A detour — or GPS noise — bills the customer above the quote, and ' +
+  'amountDueForBooking asks them for the difference. Overrun DAYS now bill ' +
+  'too, but they are at least stamped on fareProration and explained on the ' +
+  'trip screens; distance has no such trail.',
   `(quoted ${money(asQuoted.fareBreakdown.totalPayable)}, billed ${money(detoured.fareBreakdown.totalPayable)})`);
 
 /* ------------------------------------------------------------------ */

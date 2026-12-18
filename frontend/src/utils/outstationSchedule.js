@@ -7,7 +7,7 @@
  * will return.
  *
  *   Days  = number of DISTINCT calendar dates the trip spans
- *           (local time). A day ends at midnight (00:00), so crossing
+ *           (Asia/Kolkata). A day ends at midnight (00:00), so crossing
  *           00:00 starts a new day. Same-day = 1, overnight = 2, etc.
  *   Nights = days − 1 (one less night than days, since the customer
  *           is back home on the final day).
@@ -15,6 +15,49 @@
  * Returns `{ days: 1, nights: 0 }` for missing / invalid / inverted
  * inputs so caller math never blows up.
  */
+export const APP_TIMEZONE = 'Asia/Kolkata';
+
+/**
+ * The local (APP_TIMEZONE) calendar date of an instant, as `YYYY-MM-DD`.
+ *
+ * Pinned to the business timezone rather than the browser's: a customer
+ * booking from a device set to another zone must still see the same day
+ * boundaries the server will bill on. Mirrors `calendarDateKey` in the
+ * backend's `pricing.service.js`.
+ */
+export function calendarDateKey(date, timeZone = APP_TIMEZONE) {
+  const at = date ? new Date(date) : new Date();
+  if (Number.isNaN(at.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(at);
+  } catch {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  }
+}
+
+/**
+ * How many DISTINCT local calendar dates the span [from, to] touches.
+ * A day ends at midnight (00:00), so 22:15 → 08:39 next morning is 2.
+ * Mirrors `calendarDaysBetween` in the backend's `pricing.service.js`.
+ */
+export function calendarDaysBetween(from, to, timeZone = APP_TIMEZONE) {
+  if (!from || !to) return 1;
+  const startKey = calendarDateKey(from, timeZone);
+  const endKey = calendarDateKey(to, timeZone);
+  if (!startKey || !endKey) return 1;
+  const startMs = Date.parse(`${startKey}T00:00:00Z`);
+  const endMs = Date.parse(`${endKey}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 1;
+  const span = Math.round((endMs - startMs) / 86_400_000);
+  return Math.max(1, span + 1);
+}
+
 export function computeOutstationDuration(pickupAt, expectedReturnAt) {
   if (!pickupAt || !expectedReturnAt) return { days: 1, nights: 0 };
   const start = new Date(pickupAt);
@@ -24,14 +67,7 @@ export function computeOutstationDuration(pickupAt, expectedReturnAt) {
   }
   if (end.getTime() <= start.getTime()) return { days: 1, nights: 0 };
 
-  const startMidnight = new Date(start);
-  startMidnight.setHours(0, 0, 0, 0);
-  const endMidnight = new Date(end);
-  endMidnight.setHours(0, 0, 0, 0);
-  const calendarSpan = Math.round(
-    (endMidnight.getTime() - startMidnight.getTime()) / 86_400_000,
-  );
-  const days = Math.max(1, calendarSpan + 1);
+  const days = calendarDaysBetween(start, end);
   return { days, nights: Math.max(0, days - 1) };
 }
 

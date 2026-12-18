@@ -610,8 +610,20 @@ function TripRouteCard({
   const dropoff = booking.dropoff?.address
     || (isOutstation ? booking.outstation?.destinationAddress : null);
   const distance = booking.fareSnapshot?.breakdown?.distanceKm || booking.outstation?.estimatedKm;
-  const days = booking.outstation?.days || 0;
-  const nights = booking.outstation?.nights || 0;
+  // Prefer the recomputed breakdown over what was booked. Once a trip has
+  // run, these must describe what actually happened: a ride that rolled past
+  // midnight is a two-day trip with a night in it, and labelling it
+  // "Same-day trip — no overnight stay" next to a two-day fare reads as a
+  // billing error. Falls back to the booked figures before the recompute.
+  const billedNights = booking.fareSnapshot?.breakdown?.nights;
+  const days = Number(booking.fareSnapshot?.breakdown?.days)
+    || booking.outstation?.days
+    || 0;
+  // `nights` is legitimately 0 on a same-day trip, so this tests for the
+  // field's presence rather than its truthiness.
+  const nights = Number.isFinite(Number(billedNights))
+    ? Number(billedNights)
+    : booking.outstation?.nights || 0;
 
   return (
     <Card>
@@ -937,6 +949,24 @@ function FareCard({
       value: earlyFinishRefund,
       muted: true,
       refund: true,
+    });
+  }
+
+  // The mirror case: the ride ran past midnight into days that were never
+  // booked, so extra days of daily rate / food / stay were charged at the
+  // end (see `settleFareUnderpayment` on the server).
+  const overrunCharge = Number(booking?.fareProration?.extraChargeRupees) || 0;
+  const overrunDays = Number(booking?.fareProration?.overrunDays) || 0;
+  if (overrunCharge > 0) {
+    const billed = Number(booking?.fareProration?.billedDays) || 0;
+    const booked = Number(booking?.fareProration?.bookedDays) || 0;
+    lines.push({
+      label:
+        billed > 0 && booked > 0
+          ? `Extra day${overrunDays === 1 ? '' : 's'} charged (used ${billed} of ${booked} booked)`
+          : `Extra day${overrunDays === 1 ? '' : 's'} charged`,
+      value: overrunCharge,
+      muted: true,
     });
   }
 

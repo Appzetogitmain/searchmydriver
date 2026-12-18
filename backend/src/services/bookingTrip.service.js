@@ -49,6 +49,7 @@ import { updateDriverTripStatusLive } from './driverLocation.service.js';
 import {
   settleWaitingBuffer,
   refundFareOverpayment,
+  settleFareUnderpayment,
   releaseBookingBufferHold,
   clearPendingExtensionsOnTerminate,
   buildCommissionRevenueMeta,
@@ -106,9 +107,9 @@ const STATUSES_DRIVER_CAN_CANCEL = Object.freeze([
   BOOKING_STATUS.AWAITING_PAYMENT,
   BOOKING_STATUS.EN_ROUTE,
   BOOKING_STATUS.ARRIVED,
-  // STARTED is allowed too — the driver pays the admin-configured
-  // penalty (see computeDriverCancellation) instead of being blocked.
-  BOOKING_STATUS.STARTED,
+  // STARTED is deliberately excluded — once the customer is in the car the
+  // driver can no longer cancel from the app. Mid-ride cancellations must
+  // go through support / admin (adminCancelBookingService).
 ]);
 
 /**
@@ -844,6 +845,12 @@ async function endTripAndRequestPayment(booking, { actualKm = 0, endedBy }) {
     booking.invoiceNumber = `INV-${yyyymmdd}-${suffix}`;
   }
 
+  // Settle a midnight-crossing overrun now rather than at driver-confirm,
+  // so a prepaid wallet customer sees the extra day already charged on the
+  // payment screen instead of an unexplained balance due. No-op unless the
+  // recalculation above actually billed days beyond what was booked.
+  await settleFareUnderpayment(booking);
+
   const due = amountDueForBooking(booking);
   if (due > 0 && booking.paymentStatus !== BOOKING_PAYMENT_STATUS.PAID) {
     booking.paymentStatus = BOOKING_PAYMENT_STATUS.PENDING;
@@ -943,6 +950,15 @@ export async function completeTripService(driverId, bookingId, { actualKm = 0, p
     const suffix = booking.bookingNumber ? booking.bookingNumber.slice(-4).toUpperCase() : Math.random().toString(36).substring(2, 6).toUpperCase();
     booking.invoiceNumber = `INV-${yyyymmdd}-${suffix}`;
   }
+
+  // An outstation ride that ran past local midnight is billed for the extra
+  // calendar days (see `billedOutstationDays`), so the recalculation above
+  // can push the total ABOVE what a prepaid customer already settled.
+  // Collect that shortfall from their wallet first — otherwise the guard
+  // below reads the booking as unpaid and refuses to let the driver close a
+  // ride that is already over. No-op for cash, for never-paid bookings, and
+  // whenever the trip stayed inside its booked days.
+  await settleFareUnderpayment(booking);
 
   // Payment Verification / Settlement:
   const due = amountDueForBooking(booking);

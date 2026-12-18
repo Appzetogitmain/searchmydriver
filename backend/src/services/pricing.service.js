@@ -293,6 +293,66 @@ export function minutesOfDay(date, timeZone = APP_TIMEZONE) {
   }
 }
 
+/**
+ * The local (APP_TIMEZONE) calendar date of an instant, as a sortable
+ * `YYYY-MM-DD` key.
+ *
+ * Day boundaries must be anchored to the timezone the business runs in,
+ * never to the server's own clock. A deploy running in UTC would place a
+ * 00:30 IST pickup on the PREVIOUS calendar date, silently shifting every
+ * day boundary by 5h30m. `minutesOfDay` above already takes this care for
+ * the night-charge window; day counting needs exactly the same treatment.
+ */
+export function calendarDateKey(date, timeZone = APP_TIMEZONE) {
+  const at = date ? new Date(date) : new Date();
+  if (Number.isNaN(at.getTime())) return null;
+  try {
+    // 'en-CA' formats as YYYY-MM-DD, which sorts and parses cleanly.
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(at);
+  } catch {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  }
+}
+
+/**
+ * How many DISTINCT local calendar dates the span [from, to] touches.
+ *
+ * A day ends at midnight (00:00) — the instant the clock rolls over, the
+ * next day has begun. So a ride from 22:15 to 08:39 the next morning
+ * spans two dates and counts as 2, even though it lasted ten hours.
+ *
+ *   15 Dec 22:15 → 16 Dec 08:39  ⇒ 2
+ *   15 Dec 09:00 → 15 Dec 14:00  ⇒ 1
+ *   15 Dec 23:59 → 16 Dec 00:01  ⇒ 2
+ *   Mon 09:00    → Thu 09:00     ⇒ 4
+ *
+ * Returns 1 for missing, invalid or inverted inputs so caller math never
+ * blows up on null dates.
+ *
+ * Shared by the booking-time estimate (`computeOutstationDuration`) and
+ * the trip-end bill (`billedOutstationDays`) so a customer is never quoted
+ * on one rule and charged on another.
+ */
+export function calendarDaysBetween(from, to, timeZone = APP_TIMEZONE) {
+  if (!from || !to) return 1;
+  const startKey = calendarDateKey(from, timeZone);
+  const endKey = calendarDateKey(to, timeZone);
+  if (!startKey || !endKey) return 1;
+  // Parse the keys back as UTC midnights: the diff is then an exact whole
+  // number of days, immune to DST shifts in the source timezone.
+  const startMs = Date.parse(`${startKey}T00:00:00Z`);
+  const endMs = Date.parse(`${endKey}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 1;
+  const span = Math.round((endMs - startMs) / 86_400_000);
+  return Math.max(1, span + 1);
+}
+
 export function parseHHmm(s, fallback = '22:00') {
   if (!s && !fallback) return 0;
   const str = String(s || fallback).trim().toLowerCase();
@@ -670,30 +730,37 @@ export function calculateHourlyFare({
 
 // ─── OUTSTATION fare ──────────────────────────────────────────────────────────
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
  * How many days an outstation trip is actually billed for.
  *
- * The customer books (and prepays) N days, but a 5-day trip that wraps up
- * in 3 should only cost 3 days of daily rate, food and stay. Billing runs
- * on rolling 24-hour blocks from the moment the ride started, with any
- * partial block rounded up:
+ * Counted as DISTINCT local calendar dates between the moment the ride
+ * started and the moment it ended. A day ends at midnight (00:00) — the
+ * instant the clock rolls over, the next day has begun:
  *
- *   started 09:00 Mon → ended 14:00 Wed  = 53h  → 3 blocks → 3 days
- *   started 09:00 Mon → ended 09:00 Thu  = 72h  → 3 blocks → 3 days
- *   started 09:00 Mon → ended 09:01 Thu  = 72h+ → 4 blocks → 4 days
+ *   started 15 Dec 22:15 → ended 16 Dec 08:39  ⇒ 2 days
+ *   started 15 Dec 09:00 → ended 15 Dec 20:00  ⇒ 1 day
+ *   started 09:00 Mon    → ended 14:00 Wed     ⇒ 3 days
+ *   started 09:00 Mon    → ended 09:00 Thu     ⇒ 4 days
  *
- * 24-hour blocks rather than calendar dates: it is timezone-free (a 23:00
- * pickup would otherwise bill 2 days for a 2-hour trip once the server's
- * UTC date rolled over) and it matches what the driver's time is worth.
+ * Calendar dates, NOT rolling 24-hour blocks. This is the same rule the
+ * customer was quoted on at booking time (`computeOutstationDuration`),
+ * and it is how the driver experiences the job: a ride that runs past
+ * midnight has cost them a second day regardless of the hours on the
+ * clock. Everything is anchored to APP_TIMEZONE, so the server's own
+ * timezone can never move a day boundary (see `calendarDaysBetween`).
  *
- * Two clamps:
- *   - floor of 1 day — a trip abandoned after five minutes still owes the
- *     minimum base of one day.
- *   - ceiling of `bookedDays` — overruns are priced through the separate
- *     extension flow (`booking.extension.additionalDays`), so proration
- *     must never become a second, uncapped way to bill for extra days.
+ * One clamp remains:
+ *   - floor of 1 day — a trip abandoned after five minutes still owes
+ *     the minimum base of one day.
+ *
+ * There is deliberately NO ceiling at `bookedDays`. A trip that runs
+ * long genuinely costs more days of daily rate, food and stay, and
+ * capping it silently handed the customer those days for free. The
+ * excess is reported as `overrunDays` and settled at completion by
+ * `settleFareUnderpayment`; the separate driver-initiated extension
+ * flow (`booking.extension.additionalDays`) still exists for overruns
+ * agreed DURING the ride, and anything already paid through it is
+ * credited against the final bill via the payment ledger.
  *
  * Returns `bookedDays` untouched when the ride never started, so the
  * cancellation paths keep their existing behaviour.
@@ -704,8 +771,8 @@ export function billedOutstationDays({ startedAt, endedAt, bookedDays } = {}) {
   const startMs = new Date(startedAt).getTime();
   const endMs = new Date(endedAt).getTime();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return booked;
-  const used = Math.ceil((endMs - startMs) / DAY_MS);
-  return Math.min(booked, Math.max(1, used));
+  if (endMs <= startMs) return 1;
+  return Math.max(1, calendarDaysBetween(startedAt, endedAt));
 }
 
 /**
@@ -750,11 +817,16 @@ export function calculateOutstationFare({
   // `days` is what the customer booked and paid for upfront. `billedDays`
   // is what they actually used (see `billedOutstationDays`) and is what the
   // duration-scaled components are charged on. At quote time the two are
-  // identical; they diverge only when a trip ends early.
+  // identical; they diverge whenever the trip ends early OR runs long.
+  //
+  // `billedDays` is NOT clamped to `bookedDays`: a ride that crosses
+  // midnight has genuinely consumed another day of the driver's time,
+  // daily rate, food and stay, and clamping handed those away for free.
+  // The excess surfaces as `overrunDays` and is collected at completion.
   const bookedDays = Math.max(1, Math.ceil(days));
   const tripDays = billedDays == null
     ? bookedDays
-    : Math.min(bookedDays, Math.max(1, Math.ceil(billedDays)));
+    : Math.max(1, Math.ceil(billedDays));
   const nights = Math.max(0, tripDays - 1);
 
   const dailyRate = Number(o.dailyRate) || 0;
@@ -818,11 +890,13 @@ export function calculateOutstationFare({
   return {
     serviceType: SERVICE_TYPES.OUTSTATION,
     // `days` stays the number every duration-scaled line was charged on, so
-    // existing readers keep rendering a consistent breakdown. `bookedDays`
-    // and `proratedDays` let completed-trip screens explain the difference.
+    // existing readers keep rendering a consistent breakdown. `bookedDays`,
+    // `proratedDays` (finished early) and `overrunDays` (ran past midnight
+    // into extra days) let completed-trip screens explain the difference.
     days: tripDays,
     bookedDays,
     proratedDays: Math.max(0, bookedDays - tripDays),
+    overrunDays: Math.max(0, tripDays - bookedDays),
     nights,
     // ── New shape ──
     dailyRate: round2(dailyRate),

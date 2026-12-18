@@ -442,6 +442,20 @@ function OutstationBranch({ pricing, draft, onPatch, onContinue }) {
               Pick both a pickup and return so we can size the trip.
             </p>
           )}
+          {/* A day ends at 12:00 am, so a late pickup returning the next
+              morning is two days even if it is only a few hours. Saying it
+              here, at the moment the pickers are set, is far cheaper than
+              explaining it on the invoice after the trip. */}
+          {pickupAt && expectedReturnAt && days > 1 ? (
+            <p className="mt-2 text-[11px] text-text-muted inline-flex items-start gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
+              <span>
+                A day ends at 12:00 am — returning after midnight counts as a
+                new day. If the trip runs past the return you picked, the extra
+                days are billed at the end.
+              </span>
+            </p>
+          ) : null}
         </Card>
 
         <Card>

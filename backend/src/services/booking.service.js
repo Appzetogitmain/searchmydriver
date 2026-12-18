@@ -4,6 +4,7 @@ import { Notification } from '../models/notification.model.js';
 import { ApiError } from '../utils/apiError.js';
 import { generateBookingNumber } from '../utils/orderNumber.util.js';
 import {
+  calendarDaysBetween,
   estimateFareService,
   getServicePricingByTypeService,
 } from './pricing.service.js';
@@ -754,17 +755,10 @@ export function computeOutstationDuration(pickupAt, expectedReturnAt) {
   }
   if (end.getTime() <= start.getTime()) return { days: 1, nights: 0 };
 
-  // Strip the time component so the diff is in WHOLE calendar days.
-  // Math.round (not floor) shrugs off DST quirks where the local-day
-  // difference is 23h 59m or 24h 01m.
-  const startMidnight = new Date(start);
-  startMidnight.setHours(0, 0, 0, 0);
-  const endMidnight = new Date(end);
-  endMidnight.setHours(0, 0, 0, 0);
-  const calendarSpan = Math.round(
-    (endMidnight.getTime() - startMidnight.getTime()) / 86_400_000,
-  );
-  const days = Math.max(1, calendarSpan + 1);
+  // Delegates to the shared helper so the booking-time quote and the
+  // trip-end bill (`billedOutstationDays`) count days by exactly the same
+  // rule, anchored to APP_TIMEZONE rather than the server's own clock.
+  const days = calendarDaysBetween(start, end);
   return { days, nights: Math.max(0, days - 1) };
 }
 

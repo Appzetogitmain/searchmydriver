@@ -579,20 +579,41 @@ const bookingSchema = new mongoose.Schema(
     },
 
     /**
-     * Early-finish proration on an outstation booking. The customer prepays
-     * `outstation.days`; if the trip wraps up sooner, `calculateFinalTripFare`
-     * rebuilds `fareSnapshot` on the days actually used (24-hour blocks,
-     * floored at one day, capped at the days booked) and the overpayment is
-     * credited back to their wallet at completion.
+     * Day-proration on an outstation booking, in BOTH directions. The
+     * customer prepays `outstation.days`; at trip end
+     * `calculateFinalTripFare` rebuilds `fareSnapshot` on the days
+     * actually used — distinct local calendar dates between start and
+     * end, floored at one day and deliberately NOT capped at the days
+     * booked (see `billedOutstationDays`).
+     *
+     *   billedDays <  bookedDays  → finished early. `refundRupees` is
+     *                               credited back to the wallet.
+     *   billedDays >  bookedDays  → ran past midnight into `overrunDays`
+     *                               extra days. `extraChargeRupees` is
+     *                               collected at completion.
      *
      * `settledAt` is the idempotency guard — a second completion attempt
-     * must never issue a second refund.
+     * must never issue a second refund or a second charge.
      */
     fareProration: {
       bookedDays: { type: Number, default: 0, min: 0 },
       billedDays: { type: Number, default: 0, min: 0 },
+      overrunDays: { type: Number, default: 0, min: 0 },
       refundRupees: { type: Number, default: 0, min: 0 },
       refundTxId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'WalletTransaction',
+        default: null,
+      },
+      /**
+       * Rupees collected for days beyond what was booked. Mirrors
+       * `refundRupees` on the charge side; `extraChargeTxId` is set only
+       * when the money actually moved (wallet debit succeeded). When the
+       * balance was short the booking is simply left payment-PENDING for
+       * the amount and this stays 0.
+       */
+      extraChargeRupees: { type: Number, default: 0, min: 0 },
+      extraChargeTxId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'WalletTransaction',
         default: null,

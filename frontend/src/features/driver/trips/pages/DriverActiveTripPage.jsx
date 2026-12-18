@@ -121,11 +121,12 @@ const NEXT_ACTION_BY_STATUS = {
     title: 'Trip in progress',
     subtitle: 'Drive safe. The customer will end the trip once they reach the drop.',
     cta: { label: 'Complete trip', icon: CheckCircle2, action: 'completeTrip' },
-    // Driver-side cancel after STARTED is allowed but the admin-configured
-    // penalty is debited from the driver's wallet (see backend
-    // computeDriverCancellation). The handleCancel confirm-dialog spells
-    // the deduction out so the driver knows before they commit.
-    canCancel: true,
+    // Once the trip is STARTED the customer is already in the car, so the
+    // driver can no longer bail out from the app — the Cancel trip button
+    // is hidden and the backend rejects the request too (see
+    // STATUSES_DRIVER_CAN_CANCEL in bookingTrip.service.js). Mid-ride
+    // cancellations now go through support / admin only.
+    canCancel: false,
   },
 };
 
@@ -651,6 +652,17 @@ const DriverActiveTripPage = () => {
     if (billed <= 0 || booked <= 0 || billed >= booked) return null;
     return { billed, booked };
   })();
+  // And the opposite: a trip that rolled past midnight is billed on the
+  // extra calendar day, which RAISES the driver's earning above the offer.
+  // Worth stating for the same reason — an unexplained number, in either
+  // direction, reads as a bug.
+  const overrunDays = (() => {
+    const billed = Number(booking.fareSnapshot?.billedDays) || 0;
+    const booked = Number(booking.fareSnapshot?.bookedDays) || 0;
+    if (!booking.timeline?.tripEndedAt) return null;
+    if (billed <= 0 || booked <= 0 || billed <= booked) return null;
+    return { billed, booked };
+  })();
   const offlineTip = booking.fareSnapshot?.offlineTip || 0;
   // What the customer pays / still owes, for the settlement sheet.
   const settlementTotal = Number(booking.fareSnapshot?.customerTotal) || 0;
@@ -972,6 +984,12 @@ const DriverActiveTripPage = () => {
                   <p className="text-[11px] text-text-muted mt-0.5">
                     Billed for {earlyFinishDays.billed} of{' '}
                     {earlyFinishDays.booked} booked days — the trip ended early
+                  </p>
+                )}
+                {overrunDays && (
+                  <p className="text-[11px] text-text-muted mt-0.5">
+                    Billed for {overrunDays.billed} days instead of{' '}
+                    {overrunDays.booked} — the trip ran past midnight
                   </p>
                 )}
               </div>

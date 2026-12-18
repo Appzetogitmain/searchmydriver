@@ -122,6 +122,20 @@ const TripCompletedPage = () => {
     return { refundRupees, billedDays, bookedDays };
   }, [booking]);
 
+  // The mirror case: a day ends at midnight, so a ride that rolls past
+  // 00:00 has run into a day it never booked and is billed for it. Say so
+  // plainly — a total higher than the quote needs an explanation on the
+  // same screen, not a support ticket.
+  const overrun = useMemo(() => {
+    const fp = booking?.fareProration;
+    const overrunDays = Number(fp?.overrunDays) || 0;
+    const billedDays = Number(fp?.billedDays) || 0;
+    const bookedDays = Number(fp?.bookedDays) || 0;
+    const extraChargeRupees = Number(fp?.extraChargeRupees) || 0;
+    if (overrunDays <= 0 || billedDays <= bookedDays) return null;
+    return { overrunDays, billedDays, bookedDays, extraChargeRupees };
+  }, [booking]);
+
   const handleSettlePayment = async () => {
     if (!booking?._id || paying || isPaid) return;
     setPaying(true);
@@ -279,6 +293,27 @@ const TripCompletedPage = () => {
               <p className="text-[11px] text-emerald-800 mt-0.5">
                 ₹{earlyFinish.refundRupees} for the unused days has been credited
                 back to your wallet.
+              </p>
+            </div>
+          )}
+          {overrun && (
+            <div className="mt-3 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-left">
+              <p className="text-xs font-semibold text-amber-900">
+                Ran past midnight — billed for {overrun.billedDays} day
+                {overrun.billedDays === 1 ? '' : 's'} instead of{' '}
+                {overrun.bookedDays}
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                A day ends at 12:00 am, so the trip carried into{' '}
+                {overrun.overrunDays === 1
+                  ? 'another day'
+                  : `${overrun.overrunDays} more days`}
+                .
+                {overrun.extraChargeRupees > 0
+                  ? ` ₹${overrun.extraChargeRupees} was charged for the extra day${
+                      overrun.overrunDays === 1 ? '' : 's'
+                    }.`
+                  : ''}
               </p>
             </div>
           )}

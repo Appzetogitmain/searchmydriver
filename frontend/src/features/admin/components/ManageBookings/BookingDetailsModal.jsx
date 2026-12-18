@@ -336,6 +336,23 @@ const BookingDetailsModal = ({
                   } refunded`}
                 />
               ) : null}
+              {/* The other direction: the ride crossed local midnight into
+                  days that were never booked, so extra days of daily rate,
+                  food and stay were charged at completion. Reads "N days vs
+                  M booked" rather than "N of M", which is nonsense once the
+                  billed count exceeds the booked one. */}
+              {Number(booking?.fareProration?.overrunDays) > 0 ? (
+                <Field
+                  label="Billed duration"
+                  value={`${booking.fareProration.billedDays} days vs ${
+                    booking.fareProration.bookedDays
+                  } booked${
+                    Number(booking.fareProration.extraChargeRupees) > 0
+                      ? ` · ₹${booking.fareProration.extraChargeRupees} extra charged`
+                      : ' · extra not yet collected'
+                  }`}
+                />
+              ) : null}
               <Field
                 label="Needs stay"
                 value={outstation.needsStay ? 'Yes' : 'No'}

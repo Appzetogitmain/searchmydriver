@@ -390,6 +390,7 @@ export async function refundFareOverpayment(booking) {
         ...(booking.fareProration?.toObject?.() || booking.fareProration || {}),
         bookedDays,
         billedDays,
+        overrunDays: Math.max(0, billedDays - bookedDays),
         refundRupees: 0,
         settledAt: new Date(),
       };
@@ -426,12 +427,112 @@ export async function refundFareOverpayment(booking) {
   booking.fareProration = {
     bookedDays,
     billedDays,
+    overrunDays: Math.max(0, billedDays - bookedDays),
     refundRupees: overpaid,
     refundTxId: tx?._id || null,
     settledAt: new Date(),
   };
 
   return overpaid;
+}
+
+/**
+ * The mirror image of `refundFareOverpayment`: collect the shortfall when
+ * the recomputed fare came out HIGHER than what the customer prepaid.
+ *
+ * This happens when an outstation trip runs past local midnight into days
+ * it never booked. `billedOutstationDays` counts distinct calendar dates
+ * and is deliberately uncapped, so a ride booked for one day that starts
+ * 22:15 and ends 08:39 the next morning bills two days of daily rate, food
+ * and stay — leaving `amountDueForBooking` positive against a booking the
+ * customer had already paid in full.
+ *
+ * Without this, `completeTripService` would hit its "customer has not
+ * completed payment yet" guard and the driver could not close the ride at
+ * all. So this MUST run before that guard, not after it.
+ *
+ * Scope is deliberately narrow — it only fires when all of:
+ *   - the booking was paid from the WALLET. Cash collects the final,
+ *     higher total in hand at completion, and razorpay/online bookings
+ *     fall through to the existing pending-payment sheet so the customer
+ *     settles the extra day the same way they paid for the first one;
+ *   - the booking was already fully PAID (so the shortfall can only have
+ *     been created by the trip-end recalculation, never by a customer who
+ *     simply never paid);
+ *   - the breakdown actually reports `overrunDays > 0`.
+ *
+ * The debit uses `allowNegative` — same treatment as the cash-cancellation
+ * fee in `booking.service.js`. The ride is already over and the days were
+ * genuinely consumed; a thin wallet cannot retroactively make them free,
+ * and the negative balance is recovered on the customer's next top-up.
+ *
+ * Idempotent via `fareProration.settledAt`, shared with the refund path —
+ * the two are mutually exclusive, and whichever runs first stamps it.
+ *
+ * On a transient wallet failure nothing is stamped and 0 is returned: the
+ * amount stays due, completion fails its payment guard, and the driver's
+ * retry re-attempts the collection rather than silently writing off money.
+ *
+ * Mutates `booking` in place; the caller saves. Returns the rupees charged.
+ */
+export async function settleFareUnderpayment(booking) {
+  if (!booking) return 0;
+  if (booking.fareProration?.settledAt) return 0;
+  if (booking.paymentMethod !== 'wallet') return 0;
+  if (booking.paymentStatus !== BOOKING_PAYMENT_STATUS.PAID) return 0;
+
+  const bd = booking.fareSnapshot?.breakdown || {};
+  const billedDays = Number(bd.days) || 0;
+  const bookedDays = Number(bd.bookedDays) || Number(booking.outstation?.days) || 0;
+  const overrunDays = Number(bd.overrunDays) || Math.max(0, billedDays - bookedDays);
+  if (overrunDays <= 0) return 0;
+
+  const due = amountDueForBooking(booking);
+  if (due <= 0) return 0;
+
+  let tx = null;
+  try {
+    tx = await debitWalletService({
+      userId: booking.userId,
+      amount: due,
+      source: WALLET_TXN_SOURCE.BOOKING_PAYMENT,
+      description:
+        `Extra day${overrunDays === 1 ? '' : 's'} \u2014 booking ` +
+        `${booking.bookingNumber || ''} ran into ${billedDays} ` +
+        `day${billedDays === 1 ? '' : 's'} (booked ${bookedDays})`,
+      refType: 'Booking',
+      refId: String(booking._id),
+      allowNegative: true,
+    });
+  } catch (err) {
+    console.warn(
+      '[booking] overrun fare collection failed for booking',
+      String(booking._id),
+      err?.message,
+    );
+    return 0;
+  }
+
+  // Keep the ledger invariant `amountPaidRupees === effectiveTotal` so the
+  // completion guard sees a settled booking and a later waiting settlement
+  // computes its delta from the right base.
+  const paid = Number(booking.payment?.amountPaidRupees) || 0;
+  booking.payment = booking.payment?.toObject?.() || booking.payment || {};
+  booking.payment.amountPaidRupees = round2(paid + due);
+  booking.paymentStatus = BOOKING_PAYMENT_STATUS.PAID;
+
+  booking.fareProration = {
+    ...(booking.fareProration?.toObject?.() || booking.fareProration || {}),
+    bookedDays,
+    billedDays,
+    overrunDays,
+    refundRupees: 0,
+    extraChargeRupees: due,
+    extraChargeTxId: tx?._id || null,
+    settledAt: new Date(),
+  };
+
+  return due;
 }
 
 /**
